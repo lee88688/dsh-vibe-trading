@@ -21,7 +21,7 @@ Python checks (`pnpm check:worker`, `pnpm check:grounding`) need `uv sync` and n
 
 - [ ] The change is focused; unrelated refactors are split out.
 - [ ] Tests cover the behavior, or the PR explains why a test is not practical.
-- [ ] User-facing behavior and limitations are reflected in `README.md` / `README.zh-CN.md` or `docs/`.
+- [ ] User-facing behavior and limitations are reflected in `README.md` / `README.en.md` or `docs/`.
 - [ ] If `toolsets.json` changed, `pnpm docs:tools` was run and `docs/tool-surface.md` is current.
 - [ ] If the pinned Vibe-Trading version changed, the `vt-version-pin` steps were followed.
 - [ ] No secrets, API keys, personal notes, or machine-specific absolute paths were added.

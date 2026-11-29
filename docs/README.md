@@ -7,8 +7,8 @@
 
 | 文档 | 类型 | 内容 |
 |---|---|---|
-| [../README.md](../README.md) | 入口 | English README：项目简介、安装、设计、限制 |
-| [../README.zh-CN.md](../README.zh-CN.md) | 入口 | 中文 README：项目简介、安装、设计、限制 |
+| [../README.md](../README.md) | 入口 | 默认中文 README：项目简介、安装、设计、限制 |
+| [../README.en.md](../README.en.md) | 入口 | English README：项目简介、安装、设计、限制 |
 | [../AGENTS.md](../AGENTS.md) | 交接 | 跨会话上下文：规则、环境、代码地图、调试、测试入口 |
 | [architecture.md](architecture.md) | 设计 | 设计事实：边界、架构、命令、worker、工具、技能、提示词、沙箱、预算、失败模式 |
 | [tool-surface.md](tool-surface.md) | 参考 | **工具面对照表**（生成物）：已暴露/DSH 接管/需凭据/直接禁用，逐工具附理由；升级 VT 时按 §8 维护 |
@@ -31,4 +31,4 @@
   [`development.md`](development.md)；不再单独维护 measurements 文档。
 - **个人内容不进 docs**：个人研究/与项目无关的笔记放仓库根 `_personal/`，个人 skill 放 `.dsh/skills/`
   （均已 gitignore）；规则见 [`../AGENTS.md`](../AGENTS.md) 第 14 条。
-- **相对链接必须可达**：`pnpm check:docs` 扫描 `README.md`、`AGENTS.md`、`plugin-page.*.md`、`docs/**/*.md`。
+- **相对链接必须可达**：`pnpm check:docs` 扫描 `README.md` / `README.en.md`、`AGENTS.md`、`plugin-page.*.md`、`docs/**/*.md`。

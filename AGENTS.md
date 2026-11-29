@@ -1,7 +1,7 @@
 # AGENTS.md — dsh-vibe-trading 跨会话交接
 
 > 给后续 session / 其他 agent 的最小必要上下文。先读本文件，再看 [docs/README.md](docs/README.md)（文档索引）；细节都在 `docs/`。
-> 最后更新：2026-11-25（**自动发版**：conventional commits → 版本推导 → tag → 派发 `publish.yml` OIDC 发布；新增 `commit` / `release-gate` skill 与 commit-msg 钩子，风险面变更必须有 `Release-Gate: verified`；发布说明改由提交生成）。
+> 最后更新：2026-11-29（默认 README 改为中文（`README.md`），英文版移到 `README.en.md`，顶部语言切换互链）。上一条 2026-11-25（**自动发版**：conventional commits → 版本推导 → tag → 派发 `publish.yml` OIDC 发布；新增 `commit` / `release-gate` skill 与 commit-msg 钩子，风险面变更必须有 `Release-Gate: verified`；发布说明改由提交生成）。
 > **公开 git 历史从 0.4.0 开始**（0.2.x–0.3.x 是公开前内部迭代；文中“0.2.7 起/0.3.x 起”是行为溯源，不是公开 tag）。
 
 ## 1. 项目是什么
@@ -261,4 +261,4 @@ node scripts/dev/command-smoke.mjs        # 命令冒烟（不写 profile）
 3. 跑一遍第 5 节本地校验 + `node scripts/validate/check_pin.mjs`，确认基线与版本 pin 都 OK；
 4. 若要做真实会话验证：按 [docs/development.md](docs/development.md) §4；
 5. 改提示词/工具面后：`pnpm build` → reload 插件（无活跃会话时）→ 新会话 `/vibe-trading on` 验证；
-6. 收尾：更新 [docs/development.md](docs/development.md)（测试/验收）、用户可见行为同步 `README.md` / `README.zh-CN.md`，必要时 [docs/decisions.md](docs/decisions.md) / [docs/architecture.md](docs/architecture.md)，提交（提交前读 skill `commit`，风险面走 skill `release-gate`）。版本号由 release workflow 写回 `package.json`，不要手改；发布说明由提交记录生成，不维护 CHANGELOG。
+6. 收尾：更新 [docs/development.md](docs/development.md)（测试/验收）、用户可见行为同步 `README.md`（中文默认）/ `README.en.md`，必要时 [docs/decisions.md](docs/decisions.md) / [docs/architecture.md](docs/architecture.md)，提交（提交前读 skill `commit`，风险面走 skill `release-gate`）。版本号由 release workflow 写回 `package.json`，不要手改；发布说明由提交记录生成，不维护 CHANGELOG。

@@ -7,7 +7,7 @@ import { dirname, join, resolve } from "node:path";
 const root = process.cwd();
 const targets = [
   "README.md",
-  "README.zh-CN.md",
+  "README.en.md",
   "AGENTS.md",
   "CONTRIBUTING.md",
   "SECURITY.md",

@@ -102,8 +102,8 @@ checks because they need a populated environment and external data sources.
 - **Profile settings:** add the default in `src/lib/settings.ts`, mark the schema field `.volatile()`,
   and update `SETTING_KEYS` plus the client-side form. Do not write behavior settings to
   `~/.vibe-trading/dsh/config.json`.
-- **User-facing behavior:** update `README.md`, `README.zh-CN.md`, and the relevant `docs/` page. Keep
-  the two READMEs aligned on numbers and commands.
+- **User-facing behavior:** update `README.md` (Chinese, default), `README.en.md`, and the relevant
+  `docs/` page. Keep the two READMEs aligned on numbers and commands.
 
 ## Pull requests
 

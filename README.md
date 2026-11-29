@@ -1,188 +1,174 @@
 # dsh-vibe-trading
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+**简体中文**（默认） | [English](README.en.md)
 
 [![CI](https://github.com/lee88688/dsh-vibe-trading/actions/workflows/ci.yml/badge.svg)](https://github.com/lee88688/dsh-vibe-trading/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/@monsterlee/dsh-vibe-trading)](https://www.npmjs.com/package/@monsterlee/dsh-vibe-trading)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![DSH](https://img.shields.io/badge/DSH-%E2%89%A50.2.2--rc.5-4E6DD4)](https://github.com/deepseek-ai/deepseek-harness)
 
-A [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) plugin that puts
-[Vibe-Trading](https://github.com/HKUDS/Vibe-Trading)'s finance research tools, skills, and number
-discipline inside DSH sessions. **DSH runs the agent loop**; Vibe-Trading keeps supplying its tool
-registry, 89 specialist skills, and finance-specific output rules.
+一个 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）插件：把
+[Vibe-Trading](https://github.com/HKUDS/Vibe-Trading) 的金融研究工具、技能和数字纪律放进 DSH 会话。
+**DSH 跑 agent loop**，Vibe-Trading 继续提供工具注册表、89 份专业技能和金融领域输出规则。
 
-Published as [`@monsterlee/dsh-vibe-trading`](https://www.npmjs.com/package/@monsterlee/dsh-vibe-trading)
-on npm; the source lives in this repository.
+npm 包：[`@monsterlee/dsh-vibe-trading`](https://www.npmjs.com/package/@monsterlee/dsh-vibe-trading)；源码在本仓库。
 
-> **Status:** pre-1.0, verified against DSH `0.2.2-rc.5` and `vibe-trading-ai` `0.1.19` on a Windows
-> 11 web profile. The GitHub Actions workflow builds and tests on Linux and Windows.
-> This is an independent community integration, **not** an official HKUDS project.
+> **状态**：pre-1.0，在 DSH `0.2.2-rc.5` + `vibe-trading-ai` `0.1.19` 的 Windows 11 web profile
+> 实测通过；GitHub Actions 在 Linux 与 Windows 上构建并运行测试。
+> 本项目是独立社区集成，**不是** HKUDS 官方项目。
 >
-> **Research tooling only.** It does not execute trades and is not investment advice.
+> **仅用于研究和教育。** 不执行交易，不构成投资建议。
 
-## What it does
+## 插件做什么
 
-- **One worker, no MCP server.** A long-lived Python worker calls Vibe-Trading's
-  `build_registry()` directly over newline-delimited JSON-RPC. Startup is roughly 3.7–4.0 s;
-  `tools/list` is roughly 0.11 s; `mcp_server` is never imported.
-- **127 tools and 89 skills.** 6 resident tools plus 4 gateway tools are registered when a session
-  activates; the other 83 worker tools load on demand through 9 groups (`research`, `research-workflow`,
-  `backtest`, `quant`, `verify`, `team`, `trading-reads`, `goals`, `runio`).
-- **Stable prompt cache.** After activation the tool-definition block does not change during the
-  session. Steady state is about 12.5k tokens (tool definitions ≈1.8k, prompt ≈10.9k).
-- **Number verification on by default.** `report_figures` is a real tool; the model does not write a
-  `figures` block into the answer. Identity, evidence, and derived-figure checks run before a numeric
-  answer is accepted, and a `turnTail` panel shows what was verified. See
-  [docs/number-verification.md](docs/number-verification.md).
-- **Per-session activation.** `/vibe-trading on` only affects the current session. Reloading or
-  upgrading the plugin restores sessions whose logs contain `/vibe-trading on`.
-- **No host-row overrides.** `cordis.patch.yml` inserts one plugin row and changes nothing else.
-  Backtest run-directory I/O uses Vibe-Trading's own `read_file` / `write_file` tools.
+- **常驻 Python worker，不用 MCP server。** worker 通过 newline JSON-RPC 直接调用 Vibe-Trading 的
+  `build_registry()`；启动约 3.7–4.0 秒，`tools/list` 约 0.11 秒，全程不 import `mcp_server`。
+- **127 个工具、89 份技能。** 会话激活时注册 6 个常驻工具 + 4 个网关工具；其余 83 个 worker 工具
+  按 9 个工具组加载（`research` / `research-workflow` / `backtest` / `quant` / `verify` / `team` /
+  `trading-reads` / `goals` / `runio`）。
+- **提示词缓存稳定。** 激活后工具定义块不再变化；稳态约 12.5k tok（工具定义 ≈1.8k + 提示词 ≈10.9k）。
+- **数字核实门禁默认开启。** `report_figures` 是真实工具，正文不出现 `figures` 代码块；identity /
+  evidence / derived 三类检查在数字回答被接受前运行，轮末 `turnTail` 面板展示核实明细。机制见
+  [docs/number-verification.md](docs/number-verification.md)。
+- **按会话激活。** `/vibe-trading on` 只影响当前会话；reload/升级后，日志里带 `on` 的会话会自动恢复。
+- **不覆盖宿主行。** `cordis.patch.yml` 只插入本插件一行，不改任何宿主配置。回测 run 目录的读写走
+  Vibe-Trading 自己的 `read_file` / `write_file`（Python worker 不受 DSH 文件沙箱限制）。
 
-## Requirements
+## 运行要求
 
-| Component | Version | Notes |
+| 组件 | 版本 | 说明 |
 |---|---|---|
-| DSH | `>=0.2.2-rc.5` | Declared as `engines.dsh`; older hosts skip the bundle |
-| Node.js | `>=24.9.0` | DSH's own requirement; tested with Node 24.9 |
-| pnpm | 12.x | Used to install and build the checkout |
-| Python | 3.12 | Used by `/vibe-trading init` to create the worker venv |
-| Network | PyPI + data sources | `init` installs `vibe-trading-ai`; market tools need data access |
+| DSH | `>=0.2.2-rc.5` | 写在 `engines.dsh`；更低版本会在 profile 加载时跳过本 bundle |
+| Node.js | `>=24.9.0` | DSH 自身要求；本仓库在 Node 24.9 上测试 |
+| pnpm | 12.x | 安装依赖、构建 `dist/` |
+| Python | 3.12 | `/vibe-trading init` 用它创建 worker venv |
+| 网络 | PyPI + 数据源 | `init` 安装 `vibe-trading-ai`；行情工具需要数据源访问 |
 
-Windows 11 is the primary tested platform. Linux and macOS should work but have less field testing.
-`uv` is optional; `init` can use the system Python or an existing `uv` installation.
+主要验证平台是 Windows 11；Linux/macOS 理论可用，但实测较少。`uv` 是可选的，`init` 也可以使用
+系统 Python 或 DSH 自带 Python。
 
-## Install
+## 安装
 
-The plugin is published as **`@monsterlee/dsh-vibe-trading`**. Install a pinned version through DSH's
-plugin manager:
+插件发布在 npm 的 **`@monsterlee/dsh-vibe-trading`**。在 DSH 会话里让 agent 调用：
 
 ```text
 plugin_manager install_bundle target = "@monsterlee/dsh-vibe-trading@latest"
 ```
 
-For a reproducible install, replace `@latest` with the exact version you want (see
-`npm view @monsterlee/dsh-vibe-trading version`); npm's
-`latest` tag tracks the current release. Then open a **new session**:
+需要可复现时把 `@latest` 换成 `npm view @monsterlee/dsh-vibe-trading version` 输出的具体版本；npm 的
+`latest` tag 指向当前发布版。
+然后**新建会话**：
 
 ```text
-/vibe-trading init     # create ~/.vibe-trading/dsh/venv and install vibe-trading-ai==0.1.19
-/vibe-trading on       # activate this session (other sessions are unaffected)
+/vibe-trading init     # 创建 ~/.vibe-trading/dsh/venv，安装 vibe-trading-ai==0.1.19
+/vibe-trading on       # 激活当前会话（不影响其它会话）
 /vibe-trading status
 ```
 
-`init` takes one to two minutes on a cold cache and is idempotent. It writes installation facts to
-`~/.vibe-trading/dsh/config.json`; profile behavior settings are stored separately in the profile's
-`cordis.patch.yml`.
+`init` 冷缓存约 1–2 分钟，可重复执行。它把安装事实写到 `~/.vibe-trading/dsh/config.json`；行为配置
+（门禁、技能模式、worker 参数）则写进当前 profile 的 `cordis.patch.yml`，两者不要混。
 
-> The unscoped npm package `dsh-vibe-trading` is a **different project**. Do not install it expecting
-> this code; use the `@monsterlee/` scope shown above.
+> npm 上**不带 scope** 的 `dsh-vibe-trading` 是另一个项目；装它不会得到本仓库的代码，请使用上面的
+> `@monsterlee/` 包名。
 
-### From source
+### 从源码安装
 
-Useful when developing the plugin or testing an unreleased change:
+开发插件或验证未发布改动时使用：
 
 ```bash
 git clone https://github.com/lee88688/dsh-vibe-trading.git
 cd dsh-vibe-trading
-pnpm install        # installs dev dependencies; "prepare" builds dist/
-pnpm hooks:install  # commit-msg hook: conventional commits + release gate
-pnpm verify         # optional: typecheck + build + 207 tests + manifest checks
+pnpm install        # 安装开发依赖，并通过 prepare 构建 dist/
+pnpm hooks:install  # 安装 commit-msg 钩子（提交规范 + Release-Gate）
+pnpm verify         # 可选：类型检查 + 构建 + 207 个测试 + manifest 校验
 ```
 
-Install the checkout directory with `plugin_manager install_bundle target = "<absolute path>"`, or use
-**Plugins → Add plugin** and pick the directory. Then run `init` / `on` in a new session as above.
+在 DSH 里用 `plugin_manager install_bundle target = "<本仓库的绝对路径>"` 安装，或在
+**插件 → 添加插件** 里选择目录；之后同样在新会话执行 `init` / `on`。
 
-## Commands
+## 常用命令
 
-| Command | Effect |
+| 命令 | 作用 |
 |---|---|
-| `/vibe-trading init [--pinned\|--latest]` | Create/repair the Python venv and install the pinned `vibe-trading-ai` (default `0.1.19`) |
-| `/vibe-trading on` | Start/reuse the worker and activate the current session |
-| `/vibe-trading off` | Remove this session's tools; only valid before its first turn |
-| `/vibe-trading status` | Show environment, worker, gate, and session state |
-| `/vibe-trading config set <key> <value>` | Change profile settings (for example `verification.enabled false`) |
+| `/vibe-trading init [--pinned\|--latest]` | 创建/修复 Python venv，安装固定版本（默认 `0.1.19`） |
+| `/vibe-trading on` | 启动/复用 worker，激活当前会话 |
+| `/vibe-trading off` | 撤销当前会话的工具；只在该会话第一轮对话前可用 |
+| `/vibe-trading status` | 查看环境、worker、门禁和会话状态 |
+| `/vibe-trading config set <key> <value>` | 修改 profile 设置（例如 `verification.enabled false`） |
 
-Activation registers 6 resident tools (including `report_figures`) and 4 gateway tools
-(`vt_load_tools`, `vt_call`, `vt_list_skills`, `vt_load_skill`). The complete catalog is in
-[docs/tool-surface.md](docs/tool-surface.md).
+激活后注册 6 个常驻工具（含 `report_figures`）和 4 个网关工具（`vt_load_tools` / `vt_call` /
+`vt_list_skills` / `vt_load_skill`）。逐工具对照见 [docs/tool-surface.md](docs/tool-surface.md)。
 
-## Design
+## 设计要点
 
-- **Activation is a command, not a global mount.** A session gets the worker, tools, and prompt only
-  after `/vibe-trading on`. This keeps unrelated sessions small and makes the tool surface explicit.
-- **The worker is the boundary.** The TypeScript plugin supervises the Python process, maps JSON-RPC
-  results to DSH tools, and enforces output rules; the Python worker owns the Vibe-Trading registry.
-- **Numbers come from tools.** Market data, filings, computed figures, and derived metrics must trace
-  back to a tool call in the same session. Prices need a source and currency; non-price amounts must
-  not carry a currency word. The gate can be disabled per profile, but it is on by default.
-- **Trade execution stays out.** Order placement, eToro, and mandate tools are not exposed. The model
-  must refuse trade instructions rather than fabricate fills.
-- **Installation is pinned.** `/vibe-trading init` installs exactly `vibe-trading-ai==0.1.19` unless
-  `--latest` is passed; `--latest` is reported as unverified.
+- **激活靠命令，不做全局挂载。** 只有执行 `/vibe-trading on` 的会话才加载 worker、工具和提示词；
+  其它会话保持干净，工具面也更容易解释。
+- **worker 是边界。** TypeScript 插件负责进程生命周期、JSON-RPC 结果到 DSH 工具的映射和输出规则；
+  Python worker 负责 Vibe-Trading 注册表。
+- **数字必须能指回工具。** 行情、财报、计算值和派生指标都要能指回本会话的工具调用；价格必须带
+  数据源和币种，非价格金额不能带货币词。门禁可以按 profile 关闭，但默认开启。
+- **交易类工具不暴露。** 下单、eToro、mandate 工具不会出现在目录里；模型必须拒绝交易指令，而不是
+  编造成交。
+- **安装版本固定。** `/vibe-trading init` 默认精确安装 `vibe-trading-ai==0.1.19`；只有 `--latest`
+  才跟随最新，并标记为“未验证”。
 
-## Validation
+## 校验
 
 ```bash
-pnpm verify       # typecheck + build + unit tests + manifest
-pnpm verify:all   # + docs/private/tools/pin/surface/worker/grounding
+pnpm verify       # 类型检查 + 构建 + 单元测试 + manifest
+pnpm verify:all   # 再加 docs/private/tools/pin/surface/worker/grounding
 ```
 
-Current baseline: **207/207** Node tests, manifest checks pass, and `check_pin.mjs` reports 0 failures.
-The Python checks (`check:worker`, `check:grounding`) need `uv sync` and network access; see
-[docs/development.md](docs/development.md) §2. CI runs the Node checks on Linux and Windows.
+当前基线：**207/207** Node 测试、manifest 全部通过、`check_pin.mjs` 0 FAIL。Python 检查
+（`check:worker`、`check:grounding`）需要 `uv sync` 和外网，见
+[docs/development.md](docs/development.md) §2。CI 在 Linux 和 Windows 上运行 Node 部分。
 
-Releases are automated from [conventional commits](CONTRIBUTING.md#commits-and-releases): a green `main`
-CI run derives the next version, tags it, and publishes to npm. Changes to the release risk surface need
-a `Release-Gate: verified` footer.
+发布按 [conventional commits](CONTRIBUTING.md#commits-and-releases) 自动进行：main 上 CI 绿后推导版本、
+打 tag 并发布 npm；改到发布风险面时，提交必须带 `Release-Gate: verified` footer。
 
-## Documentation
+## 文档
 
-| Document | Purpose |
+| 文档 | 作用 |
 |---|---|
-| [AGENTS.md](AGENTS.md) | Cross-session handoff: rules, environment, code map, debugging |
-| [docs/README.md](docs/README.md) | Documentation index and maintenance rules |
-| [docs/architecture.md](docs/architecture.md) | Design facts and component boundaries |
-| [docs/decisions.md](docs/decisions.md) | Recorded design decisions (D1–D27) |
-| [docs/number-verification.md](docs/number-verification.md) | Identity/evidence/figures gate and calculation tools |
-| [docs/data-sources.md](docs/data-sources.md) | Market-data sources, failure modes, user configuration |
-| [docs/development.md](docs/development.md) | Setup, checks, real-session testing, release steps |
-| [docs/tool-surface.md](docs/tool-surface.md) | Per-tool exposure table with reasons |
-| [docs/postmortems/install-hang.md](docs/postmortems/install-hang.md) | First-install hang postmortem |
+| [AGENTS.md](AGENTS.md) | 跨会话交接：规则、环境、代码地图、调试 |
+| [docs/README.md](docs/README.md) | 文档索引与维护约定 |
+| [docs/architecture.md](docs/architecture.md) | 设计事实与组件边界 |
+| [docs/decisions.md](docs/decisions.md) | 已定设计决策（D1–D28） |
+| [docs/number-verification.md](docs/number-verification.md) | 数字核实机制与计算工具 |
+| [docs/data-sources.md](docs/data-sources.md) | 行情数据来源、失败原因与用户配置 |
+| [docs/development.md](docs/development.md) | 开发环境、校验、真机验收、真实会话测试、发版 |
+| [docs/tool-surface.md](docs/tool-surface.md) | 逐工具暴露/接管/禁用对照表 |
+| [docs/postmortems/install-hang.md](docs/postmortems/install-hang.md) | 首次安装挂起的复盘 |
 
-## Known limitations
+## 已知限制
 
-- **Hot reload interrupts active turns.** Enabling/disabling or upgrading the plugin disposes the
-  session's tools; do it between turns. Sessions with an activation intent recover automatically, but
-  an in-flight turn may still see `unknown tool`.
-- **`off` is pre-turn only.** After a session's first turn, removing tools would invalidate tool calls
-  already in history and the prompt cache. Create a new session instead.
-- **The gate can need 2–4 revisions.** Numeric answers usually converge in a few `report_figures` rounds;
-  after the revision budget is spent, the gate falls back to a disclosure panel instead of silently
-  accepting unverified numbers.
-- **Data sources are best-effort.** Some sources require credentials, rate-limit, or are unreachable
-  from a given network. The agent should say “not retrieved” rather than fill gaps from memory.
-- **Third-party slash commands have limited UI.** DSH 0.2.2-rc.5 does not draw icons or localized
-  titles for non-host commands; `/vibe-trading` appears with its description and input hint only.
-- **Profile settings apply at different times.** `verification.*` and worker timeouts apply to the next
-  tool call; `skills.mode` only affects the next activation.
+- **热重载会打断活跃 turn。** 启用/禁用/升级插件会 dispose 当前会话的工具，尽量在两轮之间操作。
+  带激活意图的会话会自动恢复，但进行中的 turn 仍可能收到 `unknown tool`。
+- **`off` 只能在第一轮前用。** 开始对话后撤销工具会让历史里的调用变成 `unknown tool`，并作废提示词
+  缓存；需要不带 Vibe Trading 的会话就新建一个。
+- **门禁通常需要 2–4 轮修正。** 数值密集回答会反复调用 `report_figures`；预算耗尽后降级为轮末披露
+  面板，而不是静默接受未核实数字。
+- **数据源不是永远可用。** 部分数据源需要凭据、会限流，或从当前网络不可达。模型应明确说“未取到”，
+  不能从记忆补数字。
+- **第三方斜杠命令显示面受限。** DSH 0.2.2-rc.5 不给非宿主命令画图标或本地化标题；`/vibe-trading`
+  只显示描述和输入提示。
+- **profile 设置的生效时机不同。** `verification.*` 和 worker 超时对下一次工具调用生效；
+  `skills.mode` 只影响下一次激活。
 
-## Contributing and security
+## 参与贡献与安全
 
-- Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
-- Report vulnerabilities through
-  [GitHub private advisories](https://github.com/lee88688/dsh-vibe-trading/security/advisories/new),
-  not a public issue. See [SECURITY.md](SECURITY.md) for the trust model.
-- Release notes are generated on
-  [GitHub Releases](https://github.com/lee88688/dsh-vibe-trading/releases).
+- 提 PR 前先读 [CONTRIBUTING.md](CONTRIBUTING.md)。
+- 安全问题请用
+  [GitHub 私密安全公告](https://github.com/lee88688/dsh-vibe-trading/security/advisories/new)，
+  不要开公开 issue。信任模型见 [SECURITY.md](SECURITY.md)。
+- 发布说明在
+  [GitHub Releases](https://github.com/lee88688/dsh-vibe-trading/releases)。
 
-## License and attribution
+## 许可证与来源
 
-This project is [MIT licensed](LICENSE). It adapts prompt text, tool names, descriptions, and schemas
-from [HKUDS/Vibe-Trading](https://github.com/HKUDS/Vibe-Trading), which is also MIT licensed. The
-required copyright and permission notice is reproduced in
-[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). The runtime package `vibe-trading-ai` is installed
-separately and retains its own license and notices.
+本项目使用 [MIT 许可证](LICENSE)。提示词正文、工具名、工具描述和 schema 改编自
+[HKUDS/Vibe-Trading](https://github.com/HKUDS/Vibe-Trading)（同为 MIT）。上游版权与许可声明完整
+转载在 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。运行时包 `vibe-trading-ai` 由 `init` 单独
+安装，保留其自身的许可证和声明。
 
-This project is not affiliated with or endorsed by HKUDS. “Vibe-Trading” refers to the upstream project.
+本项目与 HKUDS 无隶属或背书关系；“Vibe-Trading”指上游项目。
