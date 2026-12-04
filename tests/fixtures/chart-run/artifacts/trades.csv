@@ -1,0 +1,3 @@
+timestamp,code,side,price,qty,reason,pnl,holding_days,holding_bars,return_pct,event
+2024-01-02,TEST.SH,buy,10.4,100,signal,0.0,0,0.0,0.0,entry
+2024-01-04,TEST.SH,sell,10.7,100,signal,30.0,2,2.0,2.88,exit

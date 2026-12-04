@@ -31,6 +31,9 @@ npm 包：[`@monsterlee/dsh-vibe-trading`](https://www.npmjs.com/package/@monste
   evidence / derived 三类检查在数字回答被接受前运行，轮末 `turnTail` 面板展示核实明细。机制见
   [docs/number-verification.md](docs/number-verification.md)。
 - **按会话激活。** `/vibe-trading on` 只影响当前会话；reload/升级后，日志里带 `on` 的会话会自动恢复。
+- **回测结果可视化。** 回测结束后，回答下方出现该轮 run 的链接；点开右栏图表可看 K 线与买卖点、
+  目标/实际权重、净值与基准、回撤曲线、交易明细和回撤区间，并叠加从策略源码推断的指标（带证据，
+  未识别时退回 MA5/MA20 参考线）。只读 run 产物、不修改 Vibe-Trading；解析失败会原样显示原因。
 - **不覆盖宿主行。** `cordis.patch.yml` 只插入本插件一行，不改任何宿主配置。回测 run 目录的读写走
   Vibe-Trading 自己的 `read_file` / `write_file`（Python worker 不受 DSH 文件沙箱限制）。
 
@@ -150,6 +153,8 @@ pnpm verify:all   # 再加 docs/private/tools/pin/surface/worker/grounding
   面板，而不是静默接受未核实数字。
 - **数据源不是永远可用。** 部分数据源需要凭据、会限流，或从当前网络不可达。模型应明确说“未取到”，
   不能从记忆补数字。
+- **回测图表只能从对话链接进入。** 不提供 run 列表/历史浏览；刷新后重新点链接即可。指标是从策略源码
+  推断的 L1 结果（自定义公式不画），run 产物缺失时图表会显示具体错误而不是猜测数据。
 - **第三方斜杠命令显示面受限。** DSH 0.2.2-rc.5 不给非宿主命令画图标或本地化标题；`/vibe-trading`
   只显示描述和输入提示。
 - **profile 设置的生效时机不同。** `verification.*` 和 worker 超时对下一次工具调用生效；

@@ -1,7 +1,7 @@
 ---
 name: release-gate
-description: 改动 prompt/、worker/、toolsets.json、client.js 或 package.json 的 engines.dsh 时，自动发版要求提交带 `Release-Gate: verified` footer。本 skill 规定必须先跑的校验、真机会话与前端验收、footer 写法，以及跑不了时怎么办。
-whenToUse: 当提交会改动 prompt/、worker/、toolsets.json、client.js、engines.dsh，或 release workflow 因缺少 release gate 被拦住、需要判断一个变更能否标 verified 时。
+description: 改动 prompt/、worker/、toolsets.json、client/** 或 package.json 的 engines.dsh 时，自动发版要求提交带 `Release-Gate: verified` footer。本 skill 规定必须先跑的校验、真机会话与前端验收、footer 写法，以及跑不了时怎么办。
+whenToUse: 当提交会改动 prompt/、worker/、toolsets.json、client/**、engines.dsh，或 release workflow 因缺少 release gate 被拦住、需要判断一个变更能否标 verified 时。
 ---
 
 # release-gate
@@ -14,7 +14,7 @@ whenToUse: 当提交会改动 prompt/、worker/、toolsets.json、client.js、en
 - `prompt/**`（领域提示词）
 - `worker/**`（Python worker）
 - `toolsets.json`（工具面）
-- `client.js`（前端半：插件页配置表单、会话芯片、turnTail 门禁面板）
+- `client/**`（前端半：插件页配置表单、会话芯片、turnTail 门禁面板）
 - `package.json` 的 `engines.dsh`（宿主版本下限）
 
 改这个清单要同时改 policy 文件、本 skill 和 `docs/development.md`。
@@ -27,7 +27,7 @@ whenToUse: 当提交会改动 prompt/、worker/、toolsets.json、client.js、en
    把结论写进提交正文。
 3. 真机会话 smoke（`docs/development.md` §4、§5）：至少覆盖受影响场景——`/vibe-trading on`、
    调用相关工具、数字门禁（`report_figures`）跑通；按场景矩阵选取，不必全跑。
-4. 前端（`client.js`）没有自动验证手段：必须在本地真实加载插件后打开 DSH Web 页面，检查
+4. 前端（`client/**` → `dist/client.js`）没有自动验证手段：必须在本地真实加载插件后打开 DSH Web 页面，检查
    插件页「配置」表单、会话芯片、turnTail 面板是否正常；可用 skill `agent-browser` 截图并读控制台报错。
 5. 任何一步失败或跑不了（缺 uv、无外网、没有宿主、无法打开页面）→ **不要写 footer**。
 

@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import path from 'node:path'
 
 import { vibeProjectionDefinition, disclosureTurnCount, VIBE_PROJECTION_KEY } from '../dist/lib/vibe-state.js'
 
@@ -18,7 +19,7 @@ test('the projection key is stable', () => {
 test('activation folds on and off command intents', () => {
   const unit = definition()
   let state = unit.init()
-  assert.deepEqual(unit.wire.view(state), { requested: null, gate: {} })
+  assert.deepEqual(unit.wire.view(state), { requested: null, gate: {}, backtests: {} })
   state = unit.apply(state, command('on'))
   assert.equal(state.requested, 'on')
   state = unit.apply(state, command('off'))
@@ -180,4 +181,122 @@ test('disclosureTurnCount tolerates both disclosure wordings', () => {
   assert.equal(disclosureTurnCount('本次回答有 7 处数字没有通过核实。'), 7)
   assert.equal(disclosureTurnCount('注意：上一版回答中的部分数字没有通过核实。请用一句话说明。'), 1)
   assert.equal(disclosureTurnCount('普通消息'), null)
+})
+
+test('backtest calls fold into per-turn refs and settle on the tool result', () => {
+  const runsRoot = path.join(process.cwd(), 'runs')
+  const unit = vibeProjectionDefinition({ runsRoot })
+  const call = (callId, runDir) => ({
+    type: 'tool/call',
+    data: {
+      turn: 3,
+      step: 1,
+      callId,
+      name: 'backtest',
+      arguments: JSON.stringify({ run_dir: runDir }),
+    },
+  })
+  const result = (callId, text) => ({
+    type: 'tool/result',
+    data: {
+      turn: 3,
+      step: 1,
+      message: {
+        toolCallId: callId,
+        isError: false,
+        content: [{ type: 'text', text }],
+      },
+    },
+  })
+
+  let state = unit.apply(unit.init(), turnStart(3))
+  state = unit.apply(state, call('call-1', path.join(runsRoot, 'alpha')))
+  assert.deepEqual(
+    unit.wire.view(state).backtests['3'].map((ref) => [ref.run, ref.status]),
+    [['alpha', 'called']],
+  )
+  state = unit.apply(
+    state,
+    result(
+      'call-1',
+      JSON.stringify({
+        status: 'ok',
+        run_dir: path.join(runsRoot, 'alpha'),
+        summary: { codes: ['AAA.SH', 'BBB.SH'], metrics: { total_return: 0.2, max_drawdown: -0.1 } },
+      }),
+    ),
+  )
+  const ref = unit.wire.view(state).backtests['3'][0]
+  assert.equal(ref.status, 'ok')
+  assert.deepEqual(ref.codes, ['AAA.SH', 'BBB.SH'])
+  assert.equal(ref.title, 'AAA.SH · BBB.SH')
+  assert.equal(ref.metrics.totalReturn, 0.2)
+  assert.equal(ref.metrics.maxDrawdown, -0.1)
+  assert.deepEqual(state.calls, {})
+})
+
+test('a failed backtest result marks the ref as error; foreign tools are ignored', () => {
+  const unit = definition()
+  let state = unit.apply(unit.init(), turnStart(2))
+  state = unit.apply(state, {
+    type: 'tool/call',
+    data: { turn: 2, step: 1, callId: 'c2', name: 'backtest', arguments: '{"run_dir":"beta"}' },
+  })
+  const before = state
+  state = unit.apply(state, {
+    type: 'tool/call',
+    data: { turn: 2, step: 1, callId: 'c3', name: 'read_run_artifact', arguments: '{}' },
+  })
+  assert.equal(state, before)
+  state = unit.apply(state, {
+    type: 'tool/result',
+    data: {
+      turn: 2,
+      step: 1,
+      message: { toolCallId: 'c2', isError: true, content: [{ type: 'text', text: 'boom' }] },
+    },
+  })
+  assert.equal(unit.wire.view(state).backtests['2'][0].status, 'error')
+})
+
+test('the tool-result text may carry a gate footer around the JSON summary', () => {
+  const unit = definition()
+  let state = unit.apply(unit.init(), turnStart(4))
+  state = unit.apply(state, {
+    type: 'tool/call',
+    data: { turn: 4, step: 1, callId: 'c4', name: 'backtest', arguments: '{"run_dir":"gamma"}' },
+  })
+  const text = [
+    '回测完成。',
+    JSON.stringify({ status: 'ok', summary: { codes: ['CCC.SH'], metrics: { total_return: 0.1 } } }),
+    '[tool_call_id: call-c4]',
+  ].join('\n')
+  state = unit.apply(state, {
+    type: 'tool/result',
+    data: { turn: 4, step: 1, message: { toolCallId: 'c4', isError: false, content: [{ type: 'text', text }] } },
+  })
+  const ref = unit.wire.view(state).backtests['4'][0]
+  assert.equal(ref.status, 'ok')
+  assert.deepEqual(ref.codes, ['CCC.SH'])
+  assert.equal(ref.metrics.totalReturn, 0.1)
+})
+
+test('pruned turns drop their backtest refs and pending calls', () => {
+  const unit = definition()
+  let state = unit.init()
+  for (let turn = 1; turn <= 25; turn += 1) {
+    state = unit.apply(state, turnStart(turn))
+    state = unit.apply(state, {
+      type: 'tool/call',
+      data: { turn, step: 1, callId: `call-${turn}`, name: 'backtest', arguments: JSON.stringify({ run_dir: `run-${turn}` }) },
+    })
+  }
+  // The cull runs at the next turn boundary; this extra turn also exercises a
+  // turn that carries no gate data of its own.
+  state = unit.apply(state, turnStart(26))
+  const turns = Object.keys(unit.wire.view(state).backtests).map(Number).sort((a, b) => a - b)
+  assert.equal(turns.length, 20)
+  assert.equal(turns[0], 6)
+  assert.equal(turns.at(-1), 25)
+  assert.equal(Object.keys(state.calls).length, 20)
 })

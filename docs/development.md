@@ -8,7 +8,12 @@
 
 - **Node / TypeScript**：Node 24.9+ + pnpm 12；`pnpm install` 会通过 `prepare` 构建 `dist/`
   （`dist/` 仍 git-ignored），之后 `pnpm typecheck` / `pnpm build` 可重复执行
-  （TypeScript 7.0.2，`strict` + `noImplicitAny`）。
+  （TypeScript 7.0.2，宿主半 `strict` + `noImplicitAny`）。
+- **客户端半（浏览器的 `client/` 源码）**：`pnpm build` 会同时跑 `build:client`（esbuild，产物
+  `dist/client.js` + `.map`）——`pnpm typecheck` 也包含 `tsconfig.client.json`。开发时用
+  `pnpm watch:client`：DSH 每 ~500ms stat-poll **入口 bundle**并热替换，不需要 `pnpm run dev:web`，
+  也不会重启 Python worker。注意 HMR 只 watch 入口文件：v1 不拆 chunk；重命名/新增入口以外的文件不影响。
+  根目录不再有手写 `client.js`；产物路径由 `package.json` 的 `exports["./client"]` 决定。
 - **Python（uv 项目）**：仓库根有 `pyproject.toml`、`uv.lock`、`.python-version`；`uv sync` 生成 `.venv/`
   （git-ignored）。dev 依赖 `vibe-trading-ai==0.1.19`（与运行时一致）+ `zstandard`；仓库不是 Python 包
   （`package = false`）。
@@ -28,7 +33,7 @@
 ```bash
 pnpm typecheck
 pnpm build
-node tests/run-all.mjs                    # 207/207
+node tests/run-all.mjs                    # 245/245
 node scripts/validate/check_manifest.mjs  # all pass
 node scripts/validate/check_pin.mjs       # PINNED_VERSION 与 _vendor tag/pyproject/uv.lock/venv 一致
 pnpm release:plan                         # 预览自动发版的下一个版本（不发版）
@@ -93,6 +98,19 @@ node scripts/dev/command-smoke.mjs        # 命令冒烟（不写 profile）
 GUI 目视项（无法自动断言）：`/vibe-trading` 命令出现在 `/` 菜单、Plugin Manager 卡片、工具调用展示、
 composer 状态芯片（窄屏 ≤560px 只留图标）、门禁 `turnTail` 面板布局。
 
+**回测图表（v1）真机验收**（插件 reload 后、无活跃 turn；Web GUI 已登录）：
+
+1. 打开一个历史回测会话：assistant 回答下方应出现「回测结果」行（状态、codes、总收益/最大回撤/
+   Sharpe、「查看图表」）；没有 backtest 调用的轮次不渲染任何东西。
+2. 点「查看图表」→ 官方右栏出现 `回测 · <run-key>` tab；页头质量徽章、指标卡、K 线（含买卖 marker）、
+   副图、权重/净值/回撤 pane 都有 canvas，浏览器 console 无报错。
+3. 页面控制台执行
+   `fetch('api/vibe-trading.backtest?run=<key>').then(r => r.json())`：HTTP 200、`ok:true`、
+   `symbols[].bars` / `trades` / `equity.dates` 非空、`spec.indicators` 带 evidence。
+4. 切换「副图 / 区间 / 叠加」会重建图表且无报错；刷新页面后 tab 仍在，按 run key 重新取数。
+5. 解析失败要可见：`run` 不存在 → 404 + `run-not-found`；产物缺失 → 200 + `ok:false` 的
+   `equity-missing`/`ohlcv-missing` 等，tab 直接显示原因而不是空白。
+
 ## 4. 真实会话测试
 
 1. 启用测试驱动插件：`plugin_manager set_bundle dsh-vt-test-driver enabled=true`（测完**必须禁用**）。
@@ -151,7 +169,7 @@ composer 状态芯片（窄屏 ≤560px 只留图标）、门禁 `turnTail` 面�
    - `scripts/dev/release-plan.mjs` 按 `vX.Y.Z..HEAD` 的 conventional commits 算版本：`feat`→minor、
      `fix`/`perf`/`revert`→patch、破坏性→1.0 前 minor、`docs`/`chore`/`ci`/`test`/`style`/`build`/`refactor`
      不发版、未知/非规范→patch（告警）、`Release-As: x.y.z` 强制版本。
-   - 风险面（`prompt/**`、`worker/**`、`toolsets.json`、`client.js`、`engines.dsh`）要求 tag 范围内有
+   - 风险面（`prompt/**`、`worker/**`、`toolsets.json`、`client/**`、`engines.dsh`）要求 tag 范围内有
      `Release-Gate: verified` footer；缺失时 workflow 失败、不打 tag（补 footer 提交，或人工验证后
      `workflow_dispatch` 带 `force=true`）。
    - 写回 `package.json` → 提交 `chore(release): vX.Y.Z` → annotated tag → 推 main + tag。

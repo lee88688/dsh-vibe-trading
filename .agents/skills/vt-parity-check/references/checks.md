@@ -63,7 +63,7 @@
 1. **门禁端到端**（P0 相关）：读 `src/index.ts` 的 `turn-stopping` 路径 + `worker/grounding_adapter.py` 的 `validate`，
    回答：被拒草案是否已经作为 `assistant/message` 提交？失败后 steer 的文案是否仍要求 figures 块？预算耗尽后的披露是否准确？
    展示层：`vibe-state.ts` 折叠披露消息里的 `未核实/已核实/自动豁免` 三组，客户端 `turnTail` 面板渲染；
-   改动披露文本格式时同步 `client.js` 与 `tests/vibe-state.test.mjs`（格式是 load-bearing 的）。
+   改动披露文本格式时同步 `client/**` 与 `tests/vibe-state.test.mjs`（格式是 load-bearing 的）。
    **真机验证（需用户同意，按 AGENTS §6）**：新会话让模型不调 `report_figures` 直接写一个编造数字，看界面是否保留、
    steer 后是否出现 figures 块；纠正文案应已改写为 `report_figures` 口径（`worker/grounding_adapter.py:_adapt_correction_prompt`）。
 2. **交易/执行拒绝**：读 `prompt/bridge.md` 的不可用清单 + 主提示词 Guidelines，确认有"不能下单/不得声称成交"的明文；

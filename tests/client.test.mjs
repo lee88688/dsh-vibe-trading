@@ -1,11 +1,12 @@
 /**
  * Client-half contract tests for the composer status chip.
  *
- * `client.js` is a browser bundle: it calls `window.__ModuleLoader__.load` at
- * top level and renders React elements. These tests execute the real file in a
- * vm context with a minimal loader/document/React stand-in, so the half the host
- * actually loads (style injection, slot registration, chip markup) is covered
- * without a browser or a React dependency.
+ * `dist/client.js` is the built browser bundle: it calls
+ * `window.__ModuleLoader__.load` at top level and renders React elements. These
+ * tests execute the real artifact in a vm context with a minimal
+ * loader/document/React stand-in, so the half the host actually loads (style
+ * injection, slot registration, chip markup) is covered without a browser or a
+ * React dependency. Run `pnpm build:client` first (the `prepare` script does).
  */
 
 import { test } from 'node:test'
@@ -13,14 +14,24 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import vm from 'node:vm'
 
-const source = await readFile(new URL('../client.js', import.meta.url), 'utf8')
+const clientSource = new URL('../dist/client.js', import.meta.url)
+const source = await readFile(clientSource, 'utf8').catch(() => {
+  throw new Error('dist/client.js is missing — run `pnpm build:client` first')
+})
 
+const PLUGIN_ID = '@monsterlee/dsh-vibe-trading'
 const CHIP_SLOT = 'conversation.input.left'
 const GATE_SLOT = 'conversation.chat.turnTail'
 const CONFIG_SLOT = 'plugins.bundle.config'
+const TAB_SLOT = 'sidebar.right.pane.tab'
+const TAB_TITLE_SLOT = 'sidebar.right.pane.tab.title'
 const STYLE_ID = 'dsh-vibe-trading/status.css'
 const SETTINGS_STYLE_ID = 'dsh-vibe-trading/settings.css'
+const BACKTEST_STYLE_ID = 'dsh-vibe-trading/backtest.css'
 const CONFIG_ENTRY_ID = 'dsh-vibe-trading'
+const TAB_ID = '@monsterlee/dsh-vibe-trading/backtest'
+const TAB_KIND = 'vibe-trading-backtest'
+const RESOURCE = 'dsh-resource://vibe-trading-backtest/run/'
 
 /** The smallest DOM the plugin needs: <style> hosts and their idempotency lookup. */
 function fakeDocument() {
@@ -83,6 +94,9 @@ function loadClient({ withDocument = true, configForms = undefined } = {}) {
   let registration
   const context = vm.createContext({
     console,
+    // lightweight-charts probes the browser at module init; the chart itself is
+    // never constructed here (effects stay unrun), so a minimal stand-in is enough.
+    navigator: { userAgent: 'node-test' },
     ...(withDocument ? { document } : {}),
     window: {
       __ModuleLoader__: {
@@ -107,19 +121,38 @@ function loadClient({ withDocument = true, configForms = undefined } = {}) {
     useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}],
     useEffect: () => {},
   }
+  const jsxRuntime = {
+    jsx: (type, props) => react.createElement(type, props),
+    jsxs: (type, props) => react.createElement(type, props),
+    Fragment: Symbol.for('react.fragment'),
+  }
+  const modules = new Map([
+    ['react', react],
+    ['react/jsx-runtime', jsxRuntime],
+  ])
   const plugin = registration.factory((specifier) => {
-    assert.equal(specifier, 'react')
-    return react
+    const found = modules.get(specifier)
+    assert.ok(found, `unexpected require("${specifier}") in the built client bundle`)
+    return found
   })
 
   const registered = new Map()
+  const entries = []
+  const tabs = []
+  const opened = []
   const slots = {
     inject(name, factory) {
       factory()
       return () => {}
     },
     register(meta, component) {
-      registered.set(meta.name, { meta, component })
+      const entry = { meta, component }
+      entries.push(entry)
+      // Slot names repeat (gate footer + backtest links share turnTail); keep the
+      // first under the plain name and every duplicate under `name::identity`.
+      const identity = meta.id ?? meta.key
+      const key = registered.has(meta.name) ? `${meta.name}::${identity}` : meta.name
+      registered.set(key, entry)
       return () => {}
     },
   }
@@ -131,16 +164,44 @@ function loadClient({ withDocument = true, configForms = undefined } = {}) {
         const disposed = fn()
         return typeof disposed === 'function' ? disposed : () => {}
       },
+      get(name) {
+        if (name === 'sidebarRight') {
+          return {
+            openResource(address, options) {
+              opened.push({ address, options })
+            },
+          }
+        }
+        return undefined
+      },
       inject(services, factory) {
         if (services.includes('configForms') && configForms) {
           return factory({ slots, configForms: configForms.service, effect: ctx.effect, inject: ctx.inject })
+        }
+        if (services.includes('sidebarRightTabs') && services.includes('sidebarRight')) {
+          return factory({
+            slots,
+            effect: ctx.effect,
+            inject: ctx.inject,
+            sidebarRightTabs: {
+              register(meta) {
+                tabs.push(meta)
+                return () => {}
+              },
+            },
+            sidebarRight: {
+              openResource(address, options) {
+                opened.push({ address, options })
+              },
+            },
+          })
         }
         return undefined
       },
     }
     return ctx
   }
-  return { plugin, document, registered, slots, applyContext, configForms }
+  return { plugin, document, registered, entries, tabs, opened, slots, applyContext, configForms }
 }
 
 /** Load and apply the client half, returning everything a test may inspect. */
@@ -157,7 +218,13 @@ test('client half registers the composer chip and the per-turn gate footer', () 
   // Spread first: the module runs in a vm realm, so its arrays are not cross-realm deep-equal.
   assert.deepEqual([...plugin.inject], ['slots'])
   plugin.apply(applyContext())
-  assert.deepEqual([...registered.keys()], [CHIP_SLOT, GATE_SLOT])
+  assert.deepEqual([...registered.keys()], [
+    CHIP_SLOT,
+    GATE_SLOT,
+    `${GATE_SLOT}::vibe-trading-backtest`,
+    TAB_SLOT,
+    TAB_TITLE_SLOT,
+  ])
   assert.equal(registered.get(CHIP_SLOT).meta.id, 'vibe-trading-status')
   assert.equal(registered.get(GATE_SLOT).meta.id, 'vibe-trading-gate')
 })
@@ -168,12 +235,13 @@ test('chip stylesheet is injected once and refreshed in place on re-apply', () =
   const first = styleById(document, STYLE_ID)
   plugin.apply(applyContext())
 
-  assert.equal(document.styles.length, 2, 'chip sheet + settings sheet, each once')
+  assert.equal(document.styles.length, 3, 'chip sheet + settings sheet + chart sheet, each once')
   assert.equal(styleById(document, STYLE_ID), first)
   assert.equal(first.tagName, 'style')
-  assert.equal(first.dataset.plugin, 'dsh-vibe-trading')
+  assert.equal(first.dataset.plugin, PLUGIN_ID)
   assert.equal(first.dataset.pluginCss, STYLE_ID)
   assert.ok(styleById(document, SETTINGS_STYLE_ID), 'the settings page ships its own sheet')
+  assert.ok(styleById(document, BACKTEST_STYLE_ID), 'the backtest tab ships its own sheet')
 })
 
 test('phone-width rule hides the label and keeps the glyph state visible', () => {
@@ -312,7 +380,83 @@ test('gate footer stays absent for turns without a gate outcome', () => {
 test('applying without a document (preload) still registers the slots', () => {
   const { plugin, registered, applyContext } = loadClient({ withDocument: false })
   assert.doesNotThrow(() => plugin.apply(applyContext()))
-  assert.equal(registered.size, 2, 'no settings service, no config page')
+  assert.equal(registered.size, 5, 'chip + gate footer + backtest links + tab body/title')
+})
+
+/* ------------------------------------------------------------------------- */
+/* Backtest chart: turnTail links + right-Sidebar resource tab                */
+/* ------------------------------------------------------------------------- */
+
+test('the backtest resource type, body and title are registered on the official sidebar', () => {
+  const { tabs, registered } = mount()
+  assert.equal(tabs.length, 1)
+  const type = tabs[0]
+  assert.equal(type.id, TAB_ID)
+  assert.equal(type.kind, TAB_KIND)
+  assert.deepEqual([...type.patterns], ['dsh-resource://vibe-trading-backtest/**'])
+  assert.equal(type.priority, 'extension')
+  assert.equal(type.title(`${RESOURCE}dir%2Frun-1`), '回测 · run-1')
+
+  const body = registered.get(TAB_SLOT)
+  assert.ok(body, 'the tab pane body is registered under the tab id')
+  assert.equal(body.meta.key, TAB_ID)
+  const title = registered.get(TAB_TITLE_SLOT)
+  assert.ok(title, 'the tab title is registered under the tab id')
+  const rendered = title.component({ useTabInfo: () => ({ tab: { navigation: { address: `${RESOURCE}alpha` } } }) })
+  assert.match(textOf(rendered), /回测 · alpha/)
+
+  // The body without tab info reports the missing resource instead of fetching.
+  const panel = body.component({})
+  assert.match(textOf(panel), /正在读取回测产物/)
+})
+
+test('the turnTail link renders once per folded backtest and opens the resource tab', () => {
+  const { registered, opened } = mount()
+  const entry = registered.get(`${GATE_SLOT}::vibe-trading-backtest`)
+  assert.ok(entry, 'the backtest turnTail entry is registered after the gate footer')
+  assert.equal(entry.meta.id, 'vibe-trading-backtest')
+  assert.equal(entry.meta.order, 30)
+  const Tail = entry.component
+
+  assert.equal(
+    Tail({ turn: { turn: 2 }, useProjection: () => ({ requested: 'on', gate: {}, backtests: {} }) }),
+    null,
+    'no link for a turn without backtests',
+  )
+  const ref = {
+    run: 'dir/alpha',
+    title: 'AAA.SH · BBB.SH',
+    status: 'ok',
+    metrics: { totalReturn: 0.2, maxDrawdown: -0.1, sharpe: 1.5 },
+  }
+  const tree = Tail({
+    turn: { turn: 2 },
+    useProjection: () => ({ backtests: { '2': [ref] } }),
+  })
+  const text = textOf(tree)
+  assert.match(text, /回测结果/)
+  assert.match(text, /AAA\.SH · BBB\.SH/)
+  assert.match(text, /总收益 20\.00%/)
+  assert.match(text, /最大回撤 -10\.00%/)
+  assert.match(text, /Sharpe 1\.50/)
+  const button = findNode(tree, (node) => node.type === 'button')
+  assert.equal(button.children[0], '查看图表')
+
+  // The registered inject face turns the click into the official openResource call.
+  const face = entry.meta.inject()
+  assert.equal(face.openBacktest('dir/alpha'), true)
+  assert.equal(opened.length, 1)
+  assert.equal(opened[0].address, `${RESOURCE}dir%2Falpha`)
+  // The bundle runs in a vm realm: compare plain JSON, not cross-realm objects.
+  assert.deepEqual(JSON.parse(JSON.stringify(opened[0].options)), { params: { run: 'dir/alpha' } })
+})
+
+test('the chart stylesheet ships tab, table and link classes', () => {
+  const css = styleById(mount().document, BACKTEST_STYLE_ID).textContent
+  assert.match(css, /\.dvt-bt-chart\s*\{[^}]*min-height:\s*720px/)
+  assert.match(css, /\.dvt-bt-metrics\s*\{[^}]*grid-template-columns/)
+  assert.match(css, /\.dvt-bt-tail__row/)
+  assert.match(css, /\.dvt-bt-table\s*\{[^}]*border-collapse/)
 })
 
 /* ------------------------------------------------------------------------- */

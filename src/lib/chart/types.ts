@@ -1,0 +1,155 @@
+/**
+ * Wire contract for the backtest chart route and the browser chart tab.
+ *
+ * The host reads a run directory's CSV/JSON artifacts (no Vibe-Trading internals,
+ * no patch), normalizes them into this JSON, and serves it over the carrier-neutral
+ * `/api` exact route. The client only draws; indicator series are computed from
+ * the bars in the browser, so the payload stays raw and compact.
+ */
+
+/** Schema version of the payload; bump when a field's meaning changes. */
+export const CHART_SCHEMA_VERSION = 1
+
+/** Exact Fetch route registered on `ctx.connection.fetch` (absolute, below `/api`). */
+export const CHART_ROUTE_PATH = '/api/vibe-trading.backtest'
+
+/** Document-relative form the browser fetches (keeps mounts/desktop carriers working). */
+export const CHART_ROUTE_RELATIVE = 'api/vibe-trading.backtest'
+
+/** Query parameter carrying the run key (relative path under the runs root). */
+export const CHART_RUN_PARAM = 'run'
+
+/** Resource address scheme for the right-Sidebar tab. */
+export const CHART_RESOURCE_TYPE = 'vibe-trading-backtest'
+
+/** One OHLCV bar: `[date, open, high, low, close, volume]`. */
+export type ChartBar = [string, number, number, number, number, number]
+
+/** One executed trade (entry and exit rows from `artifacts/trades.csv`). */
+export interface ChartTrade {
+  time: string
+  code: string
+  side: 'buy' | 'sell'
+  price: number | null
+  qty: number | null
+  event: string
+  pnl: number | null
+  returnPct: number | null
+  reason: string
+  holdingBars: number | null
+}
+
+/** A rebalance event from `artifacts/rebalance_notes.json`. */
+export interface ChartRebalance {
+  date: string
+  turnover: number | null
+  entries: Array<{ code: string; weight: number }>
+  exits: Array<{ code: string; weight: number }>
+}
+
+/** Per-date target/actual weights, aligned by the artifact row order. */
+export interface ChartWeights {
+  dates: string[]
+  actual: Record<string, number[]>
+  target: Record<string, number[]>
+}
+
+/** Portfolio series; every array has the same length as `dates`. */
+export interface ChartEquity {
+  dates: string[]
+  equity: number[]
+  drawdown: number[]
+  benchmark: Array<number | null>
+  ret: Array<number | null>
+  activeRet: Array<number | null>
+}
+
+/** Indicator the strategy appears to use, inferred from `code/signal_engine.py`. */
+export interface ChartIndicator {
+  /** Stable id (`kind:window`), used for toggles. */
+  id: string
+  kind:
+    | 'ma'
+    | 'ema'
+    | 'boll'
+    | 'macd'
+    | 'rsi'
+    | 'kdj'
+    | 'momentum'
+    | 'volatility'
+    | 'atr'
+  label: string
+  /** Primary window, when the kind has one. */
+  window?: number
+  /** Extra parameters (boll width, macd fast/slow/signal, kdj n/k/d...). */
+  params?: Record<string, number>
+  /** Overlay on the price pane, or its own sub-pane. */
+  pane: 'overlay' | 'separate'
+  /** How the indicator entered the spec. */
+  source: 'inferred' | 'declared' | 'default'
+  /** Source evidence, when the analyzer recognized a concrete expression. */
+  evidence?: { line: number; text: string }
+}
+
+/** Indicator spec attached to the payload. */
+export interface ChartSpec {
+  mode: 'declared' | 'inferred' | 'default'
+  indicators: ChartIndicator[]
+  /** `code/signal_engine.py` when readable. */
+  strategyFile: string | null
+}
+
+/** Column whitelist of `artifacts/metrics.csv` we expose as model-readable scalars. */
+export interface ChartMetrics {
+  [key: string]: number | string | null
+}
+
+/** Run metadata shown in the chart header. */
+export interface ChartRunMeta {
+  key: string
+  title: string
+  codes: string[]
+  start: string
+  evaluationStart: string | null
+  end: string
+  interval: string
+  source: string
+  initialCash: number | null
+  status: string
+  generatedAt: string | null
+  warnings: string[]
+}
+
+/** Quality verdict for a run directory (partial runs must be visible as such). */
+export interface ChartQuality {
+  status: 'ok' | 'partial' | 'invalid'
+  missing: string[]
+  notes: string[]
+}
+
+/** Successful payload. */
+export interface ChartPayload {
+  schema: number
+  ok: true
+  run: ChartRunMeta
+  metrics: ChartMetrics
+  structured: unknown
+  risk: unknown
+  symbols: Array<{ code: string; bars: ChartBar[] }>
+  trades: ChartTrade[]
+  weights: ChartWeights
+  rebalances: ChartRebalance[]
+  equity: ChartEquity
+  spec: ChartSpec
+  quality: ChartQuality
+}
+
+/** Failure payload (always JSON, never an HTML error page). */
+export interface ChartErrorPayload {
+  schema: number
+  ok: false
+  error: { code: string; message: string }
+}
+
+/** Result of reading one run; `ok:false` carries a user-facing reason. */
+export type ChartResult = ChartPayload | ChartErrorPayload

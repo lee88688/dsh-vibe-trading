@@ -60,7 +60,7 @@ Only `feat`, `fix`, `perf`, and `revert` (plus `!` / `BREAKING CHANGE:`) move th
 `chore`, `ci`, `test`, `style`, `build`, and `refactor` do not. `Release-As: x.y.z` forces a version and
 `[skip release]` excludes a commit.
 
-Changes to the release risk surface (`prompt/**`, `worker/**`, `toolsets.json`, `client.js`, or
+Changes to the release risk surface (`prompt/**`, `worker/**`, `toolsets.json`, `client/**`, or
 `package.json`'s `engines.dsh`) must carry a `Release-Gate: verified (...)` footer. Verify first:
 `pnpm verify:all`, the parity check, and a real-session/UI smoke as described in the `release-gate`
 skill. The hook rejects the commit and the release workflow refuses to tag until the footer is present.

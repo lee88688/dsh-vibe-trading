@@ -47,8 +47,13 @@ dsh-vibe-trading/
 ├─ cordis.patch.yml           # 只插入插件行（不改任何宿主行）
 ├─ src/index.ts               # 插件入口（TypeScript）：commands / init / worker 管理 / 工具与提示词注册
 ├─ src/lib/*.ts               # config/preflight/install/setup-tool/worker/gateway/activate/prompt/verify
+├─ src/lib/chart/             # 回测图表：run 校验/产物解析/指标推断/http route（见 §3.1）
 ├─ src/types.ts               # DSH 边界类型
-├─ dist/                      # tsc 产物（package.json main/exports 指向这里）
+├─ client/                    # 客户端半源码（TSX）：状态芯片 / 门禁面板 / 设置页 / 回测图表
+│  ├─ index.tsx               # 客户端入口（构建为 dist/client.js）
+│  ├─ constants.ts            # PLUGIN_ID / 投影 key / tab id
+│  └─ backtest/               # 回测图表 tab、turnTail 链接、指标与样式
+├─ dist/                      # tsc + esbuild 产物（package.json main/exports 指向这里）
 ├─ worker/
 │   └─ vibe_trading_worker.py # Python worker（JSON-RPC，直调 registry）
 ├─ toolsets.json              # 工具分组（core + research/backtest/quant/verify/team/trading-reads/goals/runio）
@@ -85,6 +90,51 @@ dsh-vibe-trading/
 VT 所有 `get_runtime_root()/xxx` 路径因此落在 `dsh/work` 下，和原版 VT 的 `~/.vibe-trading/xxx`
 完全分开。VT 的 `.env`、`data-bridge/`、各券商 json 由 `Path.home()` 解析，**故意继续共用**
 （密钥和数据桥没有第二份）。
+
+### 3.1 客户端半与回测图表
+
+客户端半由 `scripts/dev/build-client.mjs`（esbuild）构建为 `dist/client.js`，平台入口是
+`exports["./client"]`；源码在 `client/`，只允许 require 平台 seed（`react` / `react/jsx-runtime`），
+其余（包括图表库）全部打进来。`client/index.tsx` 注册四个贡献：
+
+| 表面 | 注册 | 作用 |
+|---|---|---|
+| `conversation.input.left` | 状态芯片 | 读 `vibeTrading` 投影，显示本会话是否启用 |
+| `conversation.chat.turnTail` | 门禁面板（order 20） | 数字门禁未通过的轮末三组折叠面板 |
+| `conversation.chat.turnTail` | 回测链接（order 30） | 本轮回测 run 的入口，无 run 时返回 null |
+| `sidebar.right.pane.tab` | 回测图表 tab | 官方右栏资源页；`better-sidebar` 启用时同样渲染 |
+
+**回测链路（不写 VT、不改 VT）**：
+
+1. **探测**：`vibeTrading` 投影（stateVersion 5）折叠 `tool/call`（`name === "backtest"`）与其
+   `tool/result`：从参数/结果的 `run_dir` 得到 runs 根下的相对 key，从结果 summary 取 codes 与
+   四个指标（容错门禁的 `[tool_call_id: …]` footer 和非纯 JSON 文本）。每轮最多 6 个、最近 20 轮，
+   `calls` 只保留在飞记录；全部是持久化日志的函数，刷新/切会话可复现。
+2. **链接**：`turnTail` 在回答下方渲染 `回测结果` 行（状态 + codes + 总收益/最大回撤/Sharpe +
+   `查看图表`）。点击调用 `ctx.get('sidebarRight').openResource('dsh-resource://vibe-trading-backtest/run/<key>', { params: { run: key } })`；
+   没有该服务的宿主只在行内提示"未提供右侧栏"。
+3. **数据**：Host 侧 `src/lib/chart/` 直接读 run 目录的文档化产物（`run_card.json`、`config.json`、
+   `artifacts/ohlcv_*.csv`、`equity.csv`、`metrics.csv`、`trades.csv`、`positions.csv`、
+   `target_positions.csv`、`rebalance_notes.json`、`risk_xray.json`、`code/signal_engine.py`），
+   归一化成 schema 1 的 JSON，经 `ctx.connection.fetch.register({ path: '/api/vibe-trading.backtest' })`
+   提供给浏览器（客户端用文档相对 URL `api/vibe-trading.backtest?run=…`，Web/Desktop 两种 carrier 共用）。
+   run key 逐段校验并解析在 runs 根下（不接受客户端路径）；解析失败返回 `{ ok:false, error }` 并由 tab
+   原样展示原因；同 key 按文件 mtime 做 8 项 LRU 缓存。
+4. **tab**：右栏 tab 类型 `id=vibe-trading-backtest`（body/title slot key
+   `@monsterlee/dsh-vibe-trading/backtest`），从 `useTabInfo()` 的 resource 地址取 run key，挂载时
+   fetch、卸载时 abort；同一资源地址复用已有 tab，刷新后按 key 重新取数。**不维护 run 列表/历史浏览**，
+   只能从对话里的链接进入。
+
+**图表内容**：lightweight-charts v5（Apache-2.0，打进 client bundle）绘制 5 个联动 pane：
+K 线（买卖点 marker + MA/EMA/BOLL 叠加）、副图（成交量或策略指标）、目标/实际权重、净值 vs 基准、
+回撤曲线；上方指标卡（总收益/年化/最大回撤/Sharpe/胜率/交易数/基准/超额）、质量徽章与警告、
+回撤区间表、交易明细表、按标的/离场原因的结构化分解。区间（1M/3M/6M/1Y/ALL）只改可视范围。
+
+**指标（L1 推断）**：VT 不导出指标序列，`src/lib/chart/spec.ts` 从 `code/signal_engine.py` 识别
+pandas 惯用法（`rolling(N).mean()/std()`、`x / x.shift(N)`、`pct_change`、`ewm(span=N)`、常见常量/
+dict/`self.*` 参数、跨行调用）与 RSI/MACD/KDJ/BOLL/ATR 标识符；每个指标带 line/expression 证据，
+未识别时退回 MA5/MA20 并标注"默认参考线"。**只读文本、不影响回测**；自定义公式未导出时明确不画。
+支持可选字面量 `CHART_INDICATORS = [...]` 声明（优先级高于推断），当前语料中尚无策略使用。
 
 
 ## 4. 命令与生命周期

@@ -34,7 +34,7 @@
   "main": "dist/index.js",
   "exports": {
     ".": "./dist/index.js",
-    "./client": "./client.js",
+    "./client": "./dist/client.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
@@ -46,7 +46,6 @@
     "prompt/",
     "locale/*.json",
     "icon.svg",
-    "client.js",
     "plugin-page.zh.md",
     "plugin-page.en.md",
     "README.md",
@@ -55,9 +54,12 @@
     "THIRD-PARTY-NOTICES.md"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "prepare": "tsc -p tsconfig.json",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "npm run build:server && npm run build:client",
+    "build:server": "tsc -p tsconfig.json",
+    "build:client": "node scripts/dev/build-client.mjs",
+    "watch:client": "node scripts/dev/build-client.mjs --watch",
+    "prepare": "npm run build",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.client.json --noEmit",
     "test": "node tests/run-all.mjs",
     "check": "node scripts/validate/check_manifest.mjs",
     "check:docs": "node scripts/validate/check_docs_links.mjs",
@@ -85,6 +87,9 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
+    "@types/react": "~18.3.12",
+    "esbuild": "^0.28.2",
+    "lightweight-charts": "^5.3.0",
     "typescript": "^7.0.2"
   },
   "dsh": {
@@ -97,6 +102,7 @@
       "inject": [
         "@deepseek-ai/dsh-client-ui-conversation",
         "@deepseek-ai/dsh-client-ui-chat",
+        "@deepseek-ai/dsh-client-ui-sidebar-right",
         "@deepseek-ai/dsh-client-ui-settings"
       ]
     }

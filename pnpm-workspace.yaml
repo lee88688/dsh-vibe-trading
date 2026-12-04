@@ -1,0 +1,7 @@
+# pnpm 12 settings home (the `pnpm` field in package.json is no longer read).
+#
+# esbuild's postinstall downloads/validates its platform binary; pnpm blocks
+# dependency build scripts unless they are approved here. Keep this file so CI
+# and fresh clones install the same binary without an interactive prompt.
+allowBuilds:
+  esbuild: true

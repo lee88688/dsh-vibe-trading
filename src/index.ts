@@ -48,6 +48,8 @@ import { getConfigValue } from './lib/config.js'
 import { createFiguresTool } from './lib/figures-tool.js'
 import { pluginLog, pluginLogNow } from './lib/log.js'
 import { registerVibeProjection } from './lib/vibe-state.js'
+import { resolveRunsRoot } from './lib/chart/build.js'
+import { registerChartRoute } from './lib/chart/route.js'
 import { appendGateRecord } from './lib/gate-record.js'
 import { activationIntent, shouldRestoreOnCreation } from './lib/activation-intent.js'
 import { advertisedToolNames, credentialGatedOff, filterToolsets, surfaceReport } from './lib/surface.js'
@@ -565,7 +567,25 @@ export async function apply(ctx: PluginContext, pluginConfig: PluginConfig = {})
   // Client-visible activation state behind the composer chip (Web GUI). Optional:
   // headless/CLI profiles carry no sessionProjections, and a failure here must
   // never affect activation.
-  void registerVibeProjection(ctx).then((handle) => {
+  // Read-only chart data for the browser chart tab. `connection.fetch.register`
+  // is the carrier-neutral exact Fetch route (Web HTTP carrier, Desktop shell
+  // carrier), so one route serves both surfaces; headless/CLI profiles have no
+  // browser connection and simply skip it. A failure never affects activation.
+  const chartRunsRoot = resolveRunsRoot(pluginConfig, env)
+  try {
+    const requested = registerChartRoute(ctx, {
+      runsRoot: chartRunsRoot,
+      log: (line) => pluginLogNow(`apply: ${line}`, env),
+    })
+    pluginLogNow(`apply: chart route ${requested ? 'requested' : 'skipped'} (runs=${chartRunsRoot})`, env)
+  } catch (error: any) {
+    pluginLogNow(`apply: chart route registration failed: ${error?.message ?? error}`, env)
+  }
+
+  // The same projection powers the composer chip, the gate footer, and (from
+  // stateVersion 5) the per-turn backtest links; its `runsRoot` turns an
+  // absolute run_dir into the chart route's root-relative key.
+  void registerVibeProjection(ctx, { runsRoot: chartRunsRoot }).then((handle) => {
     pluginLogNow(handle ? 'apply: vibeTrading projection registered' : 'apply: vibeTrading projection unavailable', env)
   })
 

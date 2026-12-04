@@ -1,7 +1,7 @@
 # AGENTS.md — dsh-vibe-trading 跨会话交接
 
 > 给后续 session / 其他 agent 的最小必要上下文。先读本文件，再看 [docs/README.md](docs/README.md)（文档索引）；细节都在 `docs/`。
-> 最后更新：2026-11-29（默认 README 改为中文（`README.md`），英文版移到 `README.en.md`，顶部语言切换互链）。上一条 2026-11-25（**自动发版**：conventional commits → 版本推导 → tag → 派发 `publish.yml` OIDC 发布；新增 `commit` / `release-gate` skill 与 commit-msg 钩子，风险面变更必须有 `Release-Gate: verified`；发布说明改由提交生成）。
+> 最后更新：2026-12-04（客户端半迁移到顶层 `client/` + esbuild，新增回测图表：host 读 run 产物 API、官方右栏资源 tab、turnTail 链接、L1 指标推断；决策 D29–D31）。上一条 2026-11-29（默认 README 改为中文（`README.md`），英文版移到 `README.en.md`，顶部语言切换互链）。
 > **公开 git 历史从 0.4.0 开始**（0.2.x–0.3.x 是公开前内部迭代；文中“0.2.7 起/0.3.x 起”是行为溯源，不是公开 tag）。
 
 ## 1. 项目是什么
@@ -44,7 +44,7 @@
 | 适配宿主 | DSH **0.2.2-rc.5**（实测/优化基线）；`engines.dsh = ">=0.2.2-rc.5"`（0.3.4 起，`check_manifest.mjs` 校验形态） |
 | 工具面 | worker **127 个工具**（118 registry + 9 virtual）、**9 个工具组**、advertised **≤89**（worker 面 88 + 本地 `report_figures`；本机缺凭据时目录 83）、未暴露 **39**（hidden 25 + DSH 替代 9 + 网关替代 1 + dropped 4）；89 份技能。名称跟 VT agent 内部 registry 名（`pattern`/`options_pricing`/`options_payoff`），MCP 门面名只做映射；技能写入、shell、后台任务走 DSH 等价物。**逐工具清单见 [docs/tool-surface.md](docs/tool-surface.md)** |
 | 数字门禁 | **默认开启**（D18）；`report_figures` 工具化，正文不出现 figures 块；预算耗尽后默认只出轮末面板（`onFailure: panel`，D25） |
-| 本地基线 | `pnpm verify`（207 测试 + manifest）、`check_pin.mjs` 0 FAIL、`check_worker.py` 24/24（外网离线时可能少 1 项）、`check_grounding.py` 23/23 |
+| 本地基线 | `pnpm verify`（245 测试 + manifest）、`check_pin.mjs` 0 FAIL、`check_worker.py` 24/24（外网离线时可能少 1 项）、`check_grounding.py` 23/23 |
 
 改动历史看 `git log --oneline`；**任务/待办用 GitHub Issues**，本文件不维护任务清单。
 
@@ -92,7 +92,7 @@
 12. **行为配置不要写回 `config.json`**：`verification` / `skills` / `worker` 的默认值在
     `src/lib/settings.ts`（`SETTING_DEFAULTS` + Loader `Config` schema），是 **profile 级**设置。
     新增可配置项时同时改：schema（**必须 `.volatile()`**，否则保存会 remount 插件、dispose 会话工具）、
-    `createSettings` 读取、`SETTING_KEYS`、`client.js` 表单；`config.json` 只允许写安装事实。
+    `createSettings` 读取、`SETTING_KEYS`、`client/index.tsx` 表单；`config.json` 只允许写安装事实。
 13. **`worker.patchFile` 是唯一的"用户代码"入口**：profile 设置里填一个 `.py` 绝对路径，`buildWorkerEnv`
     把它塞进 `VIBE_TRADING_DSH_PATCH`，Python worker 在注册表构建完之后 `exec_module` 一次
     （`worker/vibe_trading_worker.py` 的 `_apply_user_patch`）。约定：**补丁失败绝不拖垮 worker**
@@ -112,7 +112,7 @@
     删除它们不影响项目运行。
 15. **提交信息是发布输入（2026-11-25 起）**：提交必须符合 conventional commits（type 白名单与风险面在
     `scripts/dev/release-policy.json`）；clone 后跑一次 `pnpm hooks:install` 安装 commit-msg 钩子。改动风险面
-    （`prompt/**`、`worker/**`、`toolsets.json`、`client.js`、`engines.dsh`）必须在提交正文写
+    （`prompt/**`、`worker/**`、`toolsets.json`、`client/**`、`engines.dsh`）必须在提交正文写
     `Release-Gate: verified (...)`——先按 skill `release-gate` 跑 `pnpm verify:all` + parity + 真机/UI 验收，
     否则钩子拒绝提交、`release.yml` 拒绝打 tag。任何 commit 前先读 skill `commit`；**不要手改 `package.json`
     的 version**，强制版本用 `Release-As: x.y.z` footer 或 Release workflow 的 `version` 输入。
@@ -140,8 +140,11 @@ src/lib/verify.ts     数字核实门禁客户端：beforeCall/afterResult/decla
 worker/vibe_trading_worker.py   长驻 Python worker（newline JSON-RPC）
 prompt/vibe-trading.md         移植的领域提示词（正文 ≈6.8k tok；激活后 prompt section ≈12.3k tok）
 toolsets.json                 staticCore 5 + 9 组 + virtualTools 6 + credentialGated + hidden/dropped + localTools
-client.js                    客户端半：状态芯片 + turnTail 门禁面板 + 插件页「配置」表单
-tests/                        207 个 node:test（import dist/）
+client/                      客户端半源码（TSX）：状态芯片 + turnTail 门禁面板 + 插件页「配置」表单 + 回测图表
+client/backtest/              回测图表：数据 fetch、lightweight-charts 面板、turnTail 链接、官方右栏注册
+src/lib/chart/                回测图表 host 侧：run key 校验/产物解析/指标推断/`/api/vibe-trading.backtest` 路由
+scripts/dev/build-client.mjs 客户端构建：esbuild → dist/client.js（wrapper/源码映射/HMR 轮询）
+tests/                        245 个 node:test（import dist/）
 scripts/dev/release-plan.mjs  版本推导：conventional commits → bump / Release-As / 风险闸 / release notes
 scripts/dev/release-policy.json 唯一策略源：type→版本、风险路径、footer/Marker
 scripts/dev/check-commit.mjs  提交格式 + Release-Gate 检查（commit-msg 钩子与 CI 共用）
@@ -160,7 +163,7 @@ docs/                         见 [docs/README.md](docs/README.md)；工具面�
 ```bash
 pnpm typecheck
 pnpm build
-node tests/run-all.mjs                    # 207/207
+node tests/run-all.mjs                    # 245/245
 node scripts/validate/check_manifest.mjs  # all pass
 node scripts/validate/check_pin.mjs       # PINNED_VERSION 与 _vendor tag/pyproject/uv.lock/venv 一致
 pnpm hooks:install                        # commit-msg 钩子（conventional commits + Release-Gate）
@@ -222,7 +225,7 @@ node scripts/dev/command-smoke.mjs        # 命令冒烟（不写 profile）
 - **自动发版（2026-11-25 起）**：`release.yml` 由 CI 成功触发（需仓库变量 `AUTO_RELEASE=true`），按
   `vX.Y.Z..HEAD` 的 conventional commits 算下一个版本，写回 `package.json`、提交、打 tag，然后
   `gh workflow run publish.yml --ref <tag>`；发布 job 跑在 tag ref 上，provenance 与 tag 一致。风险面
-  （`prompt/` `worker/` `toolsets.json` `client.js` `engines.dsh`）缺少 `Release-Gate: verified` 时只打 tag 前失败、
+  （`prompt/` `worker/` `toolsets.json` `client/**` `engines.dsh`）缺少 `Release-Gate: verified` 时只打 tag 前失败、
   不会发布；`workflow_dispatch` 支持 `version` / `dry_run` / `force`。发布失败可对同一 tag 重跑 `publish.yml`，
   不要重发同一版本。
 - **profile 设置**：值是 volatile Loader 引用，保存后原地提交（不重挂、不打断会话）；但 `skills.mode`

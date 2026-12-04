@@ -1,0 +1,8 @@
+{
+  "drawdown": {
+    "max_drawdown": -0.02,
+    "max_drawdown_start": "2024-01-02",
+    "max_drawdown_trough": "2024-01-03"
+  },
+  "volatility": { "annualized_vol": 0.1 }
+}

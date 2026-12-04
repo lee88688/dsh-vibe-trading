@@ -243,17 +243,38 @@ check('client half (composer chip) declared', () => {
     Array.isArray(client.inject) && client.inject.includes('@deepseek-ai/dsh-client-ui-conversation'),
     'dsh.client.inject must order after dsh-client-ui-conversation',
   )
-  must(pkg.exports?.['./client'] === './client.js', 'exports "./client" must point at ./client.js')
-  const file = fileExists('client.js')
+  must(
+    Array.isArray(client.inject) && client.inject.includes('@deepseek-ai/dsh-client-ui-sidebar-right'),
+    'dsh.client.inject must order after dsh-client-ui-sidebar-right (backtest chart tab)',
+  )
+  must(
+    pkg.exports?.['./client'] === './dist/client.js',
+    'exports "./client" must point at the built ./dist/client.js (run `pnpm build:client`)',
+  )
+  const file = fileExists('dist/client.js')
   const source = readFileSync(file, 'utf8')
-  must(source.includes('__ModuleLoader__.load'), 'client.js must register through __ModuleLoader__.load')
-  must(source.includes(`id: '${pkg.name}'`), 'client module id must equal the package name')
-  must(source.includes('ctx.slots.register'), 'client.js must register a slot occupant')
+  must(source.includes('__ModuleLoader__.load'), 'client bundle must register through __ModuleLoader__.load')
+  // Backtest chart wiring must survive the bundle: the resource kind the sidebar
+  // type claims, the exact chart route it fetches, and the openResource call.
+  must(source.includes('vibe-trading-backtest'), 'client bundle must register the backtest resource type')
+  must(source.includes('api/vibe-trading.backtest'), 'client bundle must fetch the chart route')
+  must(source.includes('openResource'), 'client bundle must open the chart through sidebarRight.openResource')
+  // The banner is generated from package.json; accept either quote style so a
+  // bundler/minifier change does not turn this into a false negative.
+  const escapedName = pkg.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  must(
+    new RegExp(`id:\\s*["'\`]${escapedName}["'\`]`).test(source),
+    'client module id must equal the package name',
+  )
+  must(source.includes('ctx.slots.register'), 'client bundle must register a slot occupant')
   // The chip reads the host projection; keep the two key strings in sync.
   const projection = readFileSync(path.join(root, 'src/lib/vibe-state.ts'), 'utf8')
   const hostKey = /VIBE_PROJECTION_KEY = '([^']+)'/.exec(projection)?.[1]
   must(hostKey, 'missing VIBE_PROJECTION_KEY in src/lib/vibe-state.ts')
-  must(source.includes(`'${hostKey}'`), `client.js must read projection '${hostKey}'`)
+  must(
+    new RegExp(`["'\`]${hostKey}["'\`]`).test(source),
+    `client bundle must read projection '${hostKey}'`,
+  )
 })
 
 for (const [status, detail] of checks) console.log(`${status}  ${detail}`)
