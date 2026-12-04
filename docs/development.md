@@ -108,7 +108,10 @@ composer 状态芯片（窄屏 ≤560px 只留图标）、门禁 `turnTail` 面�
    `fetch('api/vibe-trading.backtest?run=<key>').then(r => r.json())`：HTTP 200、`ok:true`、
    `symbols[].bars` / `trades` / `equity.dates` 非空、`spec.indicators` 带 evidence。
 4. 切换「副图 / 区间 / 叠加」会重建图表且无报错；刷新页面后 tab 仍在，按 run key 重新取数。
-5. 解析失败要可见：`run` 不存在 → 404 + `run-not-found`；产物缺失 → 200 + `ok:false` 的
+5. 诊断视图：回撤区间表显示 #/深度/高点/谷底/恢复/两段天数；点击一行后图表缩放到该区间、价格/净值/
+   回撤 pane 出现半透明竖带，选中行高亮，`重置缩放` 恢复；调仓记录显示最近 20 次买卖与主要变动；
+   「指标来源」表和叠加标签能区分「源码推断/策略声明/默认参考」，命名指标带“参考/参数为库默认”。
+6. 解析失败要可见：`run` 不存在 → 404 + `run-not-found`；产物缺失 → 200 + `ok:false` 的
    `equity-missing`/`ohlcv-missing` 等，tab 直接显示原因而不是空白。
 
 ## 4. 真实会话测试

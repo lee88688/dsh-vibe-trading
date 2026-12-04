@@ -128,7 +128,15 @@ VT 所有 `get_runtime_root()/xxx` 路径因此落在 `dsh/work` 下，和原版
 **图表内容**：lightweight-charts v5（Apache-2.0，打进 client bundle）绘制 5 个联动 pane：
 K 线（买卖点 marker + MA/EMA/BOLL 叠加）、副图（成交量或策略指标）、目标/实际权重、净值 vs 基准、
 回撤曲线；上方指标卡（总收益/年化/最大回撤/Sharpe/胜率/交易数/基准/超额）、质量徽章与警告、
-回撤区间表、交易明细表、按标的/离场原因的结构化分解。区间（1M/3M/6M/1Y/ALL）只改可视范围。
+回撤区间表、交易明细表、调仓记录、指标来源（含源码行证据）和按标的/离场原因的结构化分解。
+区间（1M/3M/6M/1Y/ALL）只改可视范围。
+
+**诊断视图**：回撤区间按 upstream tearsheet 的 running-peak 语义计算（峰值/谷底/恢复、深度、
+peak→trough 与 trough→recovery 日历天数），按深度排序取前 6；这些区间作为半透明竖带画在价格、
+净值、回撤三个 pane 上（lightweight-charts 自定义 primitive，媒体坐标，随缩放/主题重绘）。
+点击区间行把图表缩放到该段（选中区域加深，`重置缩放` 恢复区间选择器）；调仓记录展示最近 20 次的
+买入/卖出/主要权重变化；指标来源表列出每个指标的 kind/source/行号证据，识别到但只有库默认参数的
+指标（RSI/MACD/KDJ/BOLL/ATR）标为“参考”。
 
 **指标（L1 推断）**：VT 不导出指标序列，`src/lib/chart/spec.ts` 从 `code/signal_engine.py` 识别
 pandas 惯用法（`rolling(N).mean()/std()`、`x / x.shift(N)`、`pct_change`、`ewm(span=N)`、常见常量/

@@ -94,6 +94,29 @@ const CSS = `
 .dvt-bt-warnings { margin: 6px 0 0; padding-left: 18px; color: var(--dsw-alias-label-secondary); }
 .dvt-bt-details { border-top: 1px solid var(--dsw-alias-border-l1); padding-top: 6px; }
 .dvt-bt-details > summary { cursor: pointer; color: var(--dsw-alias-label-secondary); }
+.dvt-bt-reset {
+  margin-left: 8px;
+  padding: 0 6px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 11px;
+  line-height: 18px;
+  cursor: pointer;
+}
+.dvt-bt-reset:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-1, #fafafa); }
+.dvt-bt-ddrow { cursor: pointer; }
+.dvt-bt-ddrow:hover { background: var(--dsw-alias-bg-layer-1, #fafafa); }
+.dvt-bt-ddrow.is-active { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent); }
+.dvt-bt-evidence {
+  max-width: 360px;
+  color: var(--dsw-alias-label-secondary);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 10px;
+  white-space: normal !important;
+}
 .dvt-bt-tablewrap { overflow: auto; max-height: 280px; margin-top: 6px; }
 .dvt-bt-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .dvt-bt-table th, .dvt-bt-table td {

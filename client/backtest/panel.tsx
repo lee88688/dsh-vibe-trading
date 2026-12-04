@@ -9,7 +9,8 @@
 import React from 'react'
 
 import type { ChartIndicator, ChartPayload, ChartTrade } from '../../src/lib/chart/types'
-import { BacktestChart, type RangeKey, type SubKind } from './chart'
+import { computeTopDrawdowns, drawdownZones, type DrawdownEpisode } from '../../src/lib/chart/diagnosis'
+import { BacktestChart, type ChartFocus, type RangeKey, type SubKind } from './chart'
 import { fetchChartPayload, runKeyFromAddress } from './payload'
 
 const RANGES: RangeKey[] = ['1M', '3M', '6M', '1Y', 'ALL']
@@ -37,53 +38,6 @@ function num(value: number | null | undefined, digits = 2): string {
 function metric(payload: ChartPayload, key: string): number | null {
   const value = payload.metrics[key]
   return typeof value === 'number' && Number.isFinite(value) ? value : null
-}
-
-interface Episode {
-  start: string
-  trough: string
-  end: string
-  depth: number
-  recovered: boolean
-}
-
-function drawdownEpisodes(payload: ChartPayload): Episode[] {
-  const { dates, drawdown } = payload.equity
-  const episodes: Episode[] = []
-  let start = -1
-  let trough = -1
-  for (let index = 0; index < drawdown.length; index += 1) {
-    const value = drawdown[index] ?? 0
-    if (start < 0) {
-      if (value < 0) {
-        start = index
-        trough = index
-      }
-      continue
-    }
-    if (value < (drawdown[trough] ?? 0)) trough = index
-    if (value >= 0) {
-      episodes.push({
-        start: dates[start]!,
-        trough: dates[trough]!,
-        end: dates[index]!,
-        depth: drawdown[trough] ?? 0,
-        recovered: true,
-      })
-      start = -1
-      trough = -1
-    }
-  }
-  if (start >= 0) {
-    episodes.push({
-      start: dates[start]!,
-      trough: dates[trough]!,
-      end: dates[dates.length - 1]!,
-      depth: drawdown[trough] ?? 0,
-      recovered: false,
-    })
-  }
-  return episodes.sort((left, right) => left.depth - right.depth).slice(0, 6)
 }
 
 function qualityText(payload: ChartPayload): string {
@@ -164,12 +118,41 @@ function TradesTable(props: { trades: ChartTrade[]; code: string }): React.React
   )
 }
 
-function DrawdownTable(props: { episodes: Episode[] }): React.ReactElement | null {
+function signedPct(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return '—'
+  return `${value >= 0 ? '+' : ''}${(value * 100).toFixed(1)}%`
+}
+
+function DrawdownTable(props: {
+  episodes: DrawdownEpisode[]
+  lastTime: string
+  focus: ChartFocus | null
+  onFocus: (focus: ChartFocus | null) => void
+}): React.ReactElement | null {
   if (props.episodes.length === 0) return null
   return React.createElement(
     'details',
     { className: 'dvt-bt-details', open: true },
-    React.createElement('summary', null, '回撤区间（按深度排序）'),
+    React.createElement(
+      'summary',
+      null,
+      '回撤区间（按深度排序，点击行缩放到该区间）',
+      props.focus !== null
+        ? React.createElement(
+            'button',
+            {
+              type: 'button',
+              className: 'dvt-bt-reset',
+              onClick: (event: any) => {
+                event.preventDefault()
+                event.stopPropagation()
+                props.onFocus(null)
+              },
+            },
+            '重置缩放',
+          )
+        : null,
+    ),
     React.createElement(
       'div',
       { className: 'dvt-bt-tablewrap' },
@@ -182,21 +165,167 @@ function DrawdownTable(props: { episodes: Episode[] }): React.ReactElement | nul
           React.createElement(
             'tr',
             null,
-            ['高点', '谷底', '恢复', '深度', '状态'].map((label) => React.createElement('th', { key: label }, label)),
+            ['#', '深度', '高点', '谷底', '恢复', '高→谷', '谷→恢复'].map((label) =>
+              React.createElement('th', { key: label }, label),
+            ),
           ),
         ),
         React.createElement(
           'tbody',
           null,
-          props.episodes.map((episode) =>
+          props.episodes.map((episode, index) =>
             React.createElement(
               'tr',
-              { key: `${episode.start}-${episode.trough}` },
-              React.createElement('td', null, episode.start),
-              React.createElement('td', null, episode.trough),
-              React.createElement('td', null, episode.recovered ? episode.end : '未恢复'),
+              {
+                key: `${episode.peakTime}-${episode.troughTime}`,
+                className:
+                  props.focus !== null && props.focus.start === episode.peakTime
+                    ? 'dvt-bt-ddrow is-active'
+                    : 'dvt-bt-ddrow',
+                title: '缩放到该回撤区间',
+                onClick: () =>
+                  props.onFocus({
+                    start: episode.peakTime,
+                    end: episode.recoveryTime ?? props.lastTime,
+                    nonce: Date.now(),
+                  }),
+              },
+              React.createElement('td', { className: 'dvt-bt-num' }, String(index + 1)),
               React.createElement('td', { className: 'dvt-bt-down dvt-bt-num' }, pct(episode.depth)),
-              React.createElement('td', null, episode.recovered ? '已恢复' : '水下'),
+              React.createElement('td', null, episode.peakTime),
+              React.createElement('td', null, episode.troughTime),
+              React.createElement('td', null, episode.recoveryTime ?? '未恢复'),
+              React.createElement(
+                'td',
+                { className: 'dvt-bt-num' },
+                episode.peakToTroughDays === null ? '—' : `${episode.peakToTroughDays} 天`,
+              ),
+              React.createElement(
+                'td',
+                { className: 'dvt-bt-num' },
+                episode.troughToRecoveryDays === null ? '—' : `${episode.troughToRecoveryDays} 天`,
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  )
+}
+
+function sourceLabel(indicator: ChartIndicator): string {
+  if (indicator.source === 'declared') return '策略声明'
+  if (indicator.source === 'default') return '默认参考'
+  return '源码推断'
+}
+
+/** Where each plotted indicator came from, with the matched source line. */
+function IndicatorEvidence(props: { payload: ChartPayload }): React.ReactElement | null {
+  const indicators = props.payload.spec.indicators
+  if (indicators.length === 0) return null
+  const mode =
+    props.payload.spec.mode === 'declared'
+      ? '策略文件声明了 CHART_INDICATORS'
+      : props.payload.spec.mode === 'inferred'
+        ? '从 code/signal_engine.py 识别；未识别的自定义公式不会出现在图上'
+        : '未识别到策略指标，当前显示默认 MA5/MA20 参考线'
+  return React.createElement(
+    'details',
+    { className: 'dvt-bt-details' },
+    React.createElement('summary', null, `指标来源（${indicators.length}）`),
+    React.createElement('div', { className: 'dvt-bt-note' }, mode),
+    React.createElement(
+      'div',
+      { className: 'dvt-bt-tablewrap' },
+      React.createElement(
+        'table',
+        { className: 'dvt-bt-table' },
+        React.createElement(
+          'thead',
+          null,
+          React.createElement(
+            'tr',
+            null,
+            ['指标', '类型', '来源', '证据'].map((label) => React.createElement('th', { key: label }, label)),
+          ),
+        ),
+        React.createElement(
+          'tbody',
+          null,
+          indicators.map((indicator) =>
+            React.createElement(
+              'tr',
+              { key: indicator.id },
+              React.createElement('td', null, indicator.label),
+              React.createElement('td', null, indicator.kind),
+              React.createElement(
+                'td',
+                null,
+                sourceLabel(indicator),
+                indicator.approx === true
+                  ? React.createElement('span', { className: 'dvt-bt-tag' }, '参数为库默认')
+                  : null,
+              ),
+              React.createElement(
+                'td',
+                { className: 'dvt-bt-evidence' },
+                indicator.evidence === undefined
+                  ? '—'
+                  : `L${indicator.evidence.line}: ${indicator.evidence.text}`,
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  )
+}
+
+/** Rebalance reasons: what entered, what exited, and the largest weight moves. */
+function RebalanceTable(props: { payload: ChartPayload }): React.ReactElement | null {
+  const rows = [...props.payload.rebalances].reverse().slice(0, 20)
+  if (rows.length === 0) return null
+  const sideText = (entries: Array<{ code: string; weight: number }>): string =>
+    entries.length === 0 ? '—' : entries.map((entry) => `${entry.code} ${(entry.weight * 100).toFixed(0)}%`).join('，')
+  return React.createElement(
+    'details',
+    { className: 'dvt-bt-details' },
+    React.createElement('summary', null, `调仓记录（最近 ${rows.length} 次）`),
+    React.createElement(
+      'div',
+      { className: 'dvt-bt-tablewrap' },
+      React.createElement(
+        'table',
+        { className: 'dvt-bt-table' },
+        React.createElement(
+          'thead',
+          null,
+          React.createElement(
+            'tr',
+            null,
+            ['日期', '换手', '买入', '卖出', '主要变动'].map((label) => React.createElement('th', { key: label }, label)),
+          ),
+        ),
+        React.createElement(
+          'tbody',
+          null,
+          rows.map((rebalance) =>
+            React.createElement(
+              'tr',
+              { key: rebalance.date },
+              React.createElement('td', null, rebalance.date),
+              React.createElement('td', { className: 'dvt-bt-num' }, pct(rebalance.turnover)),
+              React.createElement('td', null, sideText(rebalance.entries)),
+              React.createElement('td', null, sideText(rebalance.exits)),
+              React.createElement(
+                'td',
+                null,
+                rebalance.topMoves === undefined || rebalance.topMoves.length === 0
+                  ? '—'
+                  : rebalance.topMoves
+                      .map((move) => `${move.code} ${signedPct(move.delta)}`)
+                      .join('，'),
+              ),
             ),
           ),
         ),
@@ -266,6 +395,7 @@ export function BacktestTabBody(props: any): React.ReactElement {
   const [overlays, setOverlays] = React.useState<string[]>([])
   const [subKind, setSubKind] = React.useState<SubKind>('volume')
   const [range, setRange] = React.useState<RangeKey>('ALL')
+  const [focus, setFocus] = React.useState<ChartFocus | null>(null)
   const [themeTick, setThemeTick] = React.useState(0)
 
   React.useEffect(() => {
@@ -288,6 +418,7 @@ export function BacktestTabBody(props: any): React.ReactElement {
         setPayload(result)
         setSymbol(result.run.codes[0] ?? result.symbols[0]?.code ?? '')
         setOverlays(result.spec.indicators.filter((indicator) => indicator.pane === 'overlay').map((indicator) => indicator.id))
+        setFocus(null)
         const firstSub = result.spec.indicators.find((indicator) => indicator.pane === 'separate')
         setSubKind((firstSub?.kind as SubKind) ?? 'volume')
       })
@@ -333,6 +464,9 @@ export function BacktestTabBody(props: any): React.ReactElement {
     }))),
     ...SUB_LABELS.filter((entry) => !payload.spec.indicators.some((indicator) => indicator.kind === entry.kind)),
   ]
+  const episodes = computeTopDrawdowns(payload.equity.dates, payload.equity.equity, 6)
+  const lastTime = payload.equity.dates[payload.equity.dates.length - 1] ?? ''
+  const zones = drawdownZones(episodes, lastTime)
 
   return React.createElement(
     'div',
@@ -394,7 +528,10 @@ export function BacktestTabBody(props: any): React.ReactElement {
         React.createElement('span', null, '区间'),
         React.createElement(
           'select',
-          { value: range, onChange: (event: any) => setRange(event.target.value as RangeKey) },
+          { value: range, onChange: (event: any) => {
+            setRange(event.target.value as RangeKey)
+            setFocus(null)
+          } },
           RANGES.map((entry) => React.createElement('option', { key: entry, value: entry }, entry)),
         ),
       ),
@@ -431,7 +568,9 @@ export function BacktestTabBody(props: any): React.ReactElement {
                         ),
                     }),
                     indicator.label,
-                    indicator.source === 'inferred' ? React.createElement('span', { className: 'dvt-bt-tag' }, '推断') : null,
+                    indicator.source === 'inferred'
+                      ? React.createElement('span', { className: 'dvt-bt-tag' }, indicator.approx === true ? '参考' : '推断')
+                      : null,
                   ),
                 ),
             ),
@@ -444,10 +583,19 @@ export function BacktestTabBody(props: any): React.ReactElement {
       overlayIds: overlays,
       subKind,
       range,
+      zones,
+      focus,
       themeTick,
     }),
-    React.createElement(DrawdownTable, { episodes: drawdownEpisodes(payload) }),
+    React.createElement(DrawdownTable, {
+      episodes,
+      lastTime,
+      focus,
+      onFocus: (next: ChartFocus | null) => setFocus(next),
+    }),
     React.createElement(TradesTable, { trades: payload.trades, code: symbol }),
+    React.createElement(RebalanceTable, { payload }),
+    React.createElement(IndicatorEvidence, { payload }),
     React.createElement(StructuredTables, { payload }),
   )
 }

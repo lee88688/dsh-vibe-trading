@@ -79,6 +79,7 @@ test('normalizes a complete run into the chart payload', async (t) => {
   assert.equal(payload.rebalances.length, 1)
   assert.equal(payload.rebalances[0].turnover, 0.5)
   assert.deepEqual(payload.rebalances[0].entries, [{ code: 'TEST.SH', weight: 1 }])
+  assert.deepEqual(payload.rebalances[0].topMoves, [{ code: 'TEST.SH', from: 0, to: 1, delta: 1 }])
 
   assert.equal(payload.metrics.total_return, 0.0302)
   assert.equal(payload.metrics.trade_count, 1)

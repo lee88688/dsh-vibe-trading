@@ -19,10 +19,19 @@ import {
 } from 'lightweight-charts'
 
 import type { ChartBar, ChartIndicator, ChartPayload, ChartTrade } from '../../src/lib/chart/types'
+import type { DrawdownZone } from '../../src/lib/chart/diagnosis'
 import { overlaySeries, subSeries, type Point } from '../../src/lib/chart/indicators'
+import { createZonePrimitive } from './zones'
 
 export type RangeKey = '1M' | '3M' | '6M' | '1Y' | 'ALL'
 export type SubKind = ChartIndicator['kind'] | 'volume'
+
+/** One drawdown episode selected in the table, zoomed to on the chart. */
+export interface ChartFocus {
+  start: string
+  end: string
+  nonce: number
+}
 
 export interface BacktestChartProps {
   payload: ChartPayload
@@ -30,6 +39,10 @@ export interface BacktestChartProps {
   overlayIds: string[]
   subKind: SubKind
   range: RangeKey
+  /** Drawdown bands of the top episodes. */
+  zones: DrawdownZone[]
+  /** Table-driven zoom target; `null` keeps the range selector in charge. */
+  focus: ChartFocus | null
   /** Increments when the host theme changes so the palette is re-read. */
   themeTick: number
 }
@@ -104,7 +117,7 @@ function setRange(chart: any, bars: ChartBar[], range: RangeKey): void {
 
 export function BacktestChart(props: BacktestChartProps): React.ReactElement {
   const hostRef = React.useRef<HTMLDivElement | null>(null)
-  const dependency = `${props.symbol}|${props.overlayIds.join(',')}|${props.subKind}|${props.range}|${props.themeTick}`
+  const dependency = `${props.symbol}|${props.overlayIds.join(',')}|${props.subKind}|${props.range}|${props.focus?.nonce ?? 'none'}|${props.zones.length}|${props.themeTick}`
 
   React.useEffect(() => {
     const host = hostRef.current
@@ -154,6 +167,8 @@ export function BacktestChart(props: BacktestChartProps): React.ReactElement {
       barTimes(bars),
     )
     if (markers.length > 0) createSeriesMarkers(candle, markers)
+    // Drawdown bands are painted behind the series; a selected episode is stronger.
+    candle.attachPrimitive(createZonePrimitive(props.zones, props.focus?.start) as any)
 
     // Overlay lines (MA/EMA/BOLL) on the price pane.
     let overlayColor = 0
@@ -224,6 +239,7 @@ export function BacktestChart(props: BacktestChartProps): React.ReactElement {
     const equity = props.payload.equity
     const equitySeries = chart.addSeries(LineSeries, { color: '#3b82f6', lineWidth: 1, priceLineVisible: false, lastValueVisible: false }, 3)
     equitySeries.setData(equity.dates.map((time, index) => ({ time, value: equity.equity[index] ?? 0 })))
+    equitySeries.attachPrimitive(createZonePrimitive(props.zones, props.focus?.start) as any)
     const hasBenchmark = equity.benchmark.some((value) => value !== null)
     if (hasBenchmark) {
       const benchmark = chart.addSeries(LineSeries, {
@@ -247,8 +263,14 @@ export function BacktestChart(props: BacktestChartProps): React.ReactElement {
       lastValueVisible: false,
     }, 4)
     drawdown.setData(equity.dates.map((time, index) => ({ time, value: (equity.drawdown[index] ?? 0) * 100 })))
+    drawdown.attachPrimitive(createZonePrimitive(props.zones, props.focus?.start) as any)
 
-    setRange(chart, bars, props.range)
+    if (props.focus !== null) {
+      // Table row selection wins over the range selector until the range changes.
+      chart.timeScale().setVisibleRange({ from: props.focus.start, to: props.focus.end } as any)
+    } else {
+      setRange(chart, bars, props.range)
+    }
 
     const observer = new ResizeObserver(() => {
       chart.applyOptions({ width: host.clientWidth || 640 })

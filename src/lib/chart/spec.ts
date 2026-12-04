@@ -454,6 +454,7 @@ export function analyzeStrategySource(
         ...base,
         id: idOf(base.kind, window, base.params),
         source: 'inferred',
+        approx: true,
       },
       hit.lineNo,
       named.rank,

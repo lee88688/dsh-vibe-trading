@@ -45,6 +45,8 @@ export interface ChartRebalance {
   turnover: number | null
   entries: Array<{ code: string; weight: number }>
   exits: Array<{ code: string; weight: number }>
+  /** Largest weight changes recorded for the rebalance, when present. */
+  topMoves?: Array<{ code: string; from: number | null; to: number | null; delta: number | null }>
 }
 
 /** Per-date target/actual weights, aligned by the artifact row order. */
@@ -87,6 +89,12 @@ export interface ChartIndicator {
   pane: 'overlay' | 'separate'
   /** How the indicator entered the spec. */
   source: 'inferred' | 'declared' | 'default'
+  /**
+   * Named indicator recognized only as an identifier: the series uses the
+   * library's default parameters, not the strategy's own formula, so the chart
+   * labels it as a reference.
+   */
+  approx?: boolean
   /** Source evidence, when the analyzer recognized a concrete expression. */
   evidence?: { line: number; text: string }
 }

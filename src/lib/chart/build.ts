@@ -259,11 +259,24 @@ function readRebalances(value: any): ChartRebalance[] {
             .map((item: any) => ({ code: asString(item.code).trim(), weight: asNumber(item.weight) ?? 0 }))
             .filter((item) => item.code !== '')
         : []
+    const moves = Array.isArray((entry as any).top_moves)
+      ? (entry as any).top_moves
+          .filter((item: unknown) => item !== null && typeof item === 'object')
+          .slice(0, 12)
+          .map((item: any) => ({
+            code: asString(item.code).trim(),
+            from: asNumber(item.from),
+            to: asNumber(item.to),
+            delta: asNumber(item.delta),
+          }))
+          .filter((item: any) => item.code !== '')
+      : []
     rebalances.push({
       date,
       turnover: asNumber((entry as any).turnover),
       entries: side((entry as any).entries),
       exits: side((entry as any).exits),
+      ...(moves.length > 0 ? { topMoves: moves } : {}),
     })
   }
   return rebalances

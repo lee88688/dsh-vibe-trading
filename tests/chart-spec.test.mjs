@@ -71,6 +71,10 @@ test('recognizes rolling volatility and a named ATR default', () => {
   )
   assert.deepEqual(ids(spec), ['volatility:30', 'atr:14'])
   assert.equal(spec.indicators[1].pane, 'separate')
+  // Named indicators are drawn with library-default parameters and marked as a
+  // reference; pandas idioms recovered from source are exact and stay unmarked.
+  assert.equal(spec.indicators[1].approx, true)
+  assert.equal(spec.indicators[0].approx, undefined)
 })
 
 test('a literal CHART_INDICATORS declaration wins over inference', () => {
