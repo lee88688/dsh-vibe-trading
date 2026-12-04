@@ -577,7 +577,7 @@ export async function apply(ctx: PluginContext, pluginConfig: PluginConfig = {})
       runsRoot: chartRunsRoot,
       log: (line) => pluginLogNow(`apply: ${line}`, env),
     })
-    pluginLogNow(`apply: chart route ${requested ? 'requested' : 'skipped'} (runs=${chartRunsRoot})`, env)
+    pluginLogNow(`apply: chart route ${requested ? 'requested' : 'unavailable'} (runs=${chartRunsRoot})`, env)
   } catch (error: any) {
     pluginLogNow(`apply: chart route registration failed: ${error?.message ?? error}`, env)
   }

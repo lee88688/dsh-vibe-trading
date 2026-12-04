@@ -108,6 +108,9 @@ export function registerChartRoute(
       }
     })
     registered = true
+    // Registration is async from apply()'s point of view (the connection service
+    // may mount after the plugin), so report it from inside the inject callback.
+    options.log?.('chart route registered on the connection fetch service')
   })
   void child
   return registered
