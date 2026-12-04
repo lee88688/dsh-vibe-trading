@@ -435,12 +435,12 @@ test('the turnTail link renders once per folded backtest and opens the resource 
   })
   const text = textOf(tree)
   assert.match(text, /回测结果/)
-  assert.match(text, /AAA\.SH · BBB\.SH/)
-  assert.match(text, /总收益 20\.00%/)
-  assert.match(text, /最大回撤 -10\.00%/)
+  assert.match(text, /dir\/alpha/)
+  assert.match(text, /收益 20\.00%/)
+  assert.match(text, /回撤 -10\.00%/)
   assert.match(text, /Sharpe 1\.50/)
   const button = findNode(tree, (node) => node.type === 'button')
-  assert.equal(button.children[0], '查看图表')
+  assert.match(textOf(button), /查看图表/)
 
   // The registered inject face turns the click into the official openResource call.
   const face = entry.meta.inject()
@@ -451,11 +451,44 @@ test('the turnTail link renders once per folded backtest and opens the resource 
   assert.deepEqual(JSON.parse(JSON.stringify(opened[0].options)), { params: { run: 'dir/alpha' } })
 })
 
-test('the chart stylesheet ships tab, table and link classes', () => {
+test('multiple runs expand into native-looking artifact rows', () => {
+  const Tail = mount().registered.get(`${GATE_SLOT}::vibe-trading-backtest`).component
+  const rows = [
+    { run: 'dir/one', title: 'AAA.SH', status: 'ok', metrics: { totalReturn: 0.1 } },
+    { run: 'dir/two', title: 'BBB.SH', status: 'error' },
+    { run: 'dir/three', title: 'CCC.SH', status: 'ok' },
+    { run: 'dir/four', title: 'DDD.SH', status: 'ok' },
+    { run: 'dir/five', title: 'EEE.SH', status: 'ok' },
+    { run: 'dir/six', title: 'FFF.SH', status: 'ok' },
+  ]
+  const tree = Tail({ turn: { turn: 5 }, useProjection: () => ({ backtests: { '5': rows } }) })
+  const text = textOf(tree)
+  assert.match(text, /回测结果（6）/)
+  assert.match(text, /部分未完成/)
+  assert.match(text, /dir\/one/)
+  assert.match(text, /dir\/two/)
+  assert.match(text, /失败/)
+  const rowButtons = []
+  const collect = (node) => {
+    if (node === null || typeof node !== 'object') return
+    if (node.type === 'button' && node.props?.className === 'dvt-bt-card__row') rowButtons.push(node)
+    for (const child of node.children ?? []) collect(child)
+  }
+  collect(tree)
+  assert.equal(rowButtons.length, 4, 'native cards preview four rows')
+  assert.match(textOf(rowButtons[0]), /查看图表/)
+  const more = findNode(tree, (node) => node.type === 'button' && node.props?.className === 'dvt-bt-card__more')
+  assert.ok(more, 'a "全部 N 个" footer expands the rest')
+  assert.match(textOf(more), /全部 6 个/)
+})
+
+test('the chart stylesheet ships tab, table and card classes', () => {
   const css = styleById(mount().document, BACKTEST_STYLE_ID).textContent
   assert.match(css, /\.dvt-bt-chart\s*\{[^}]*min-height:\s*720px/)
   assert.match(css, /\.dvt-bt-metrics\s*\{[^}]*grid-template-columns/)
-  assert.match(css, /\.dvt-bt-tail__row/)
+  assert.match(css, /\.dvt-bt-card\s*\{[^}]*border-radius:\s*16px/)
+  assert.match(css, /\.dvt-bt-card__header\s*\{[^}]*padding:\s*8px 10px/)
+  assert.match(css, /\.dvt-bt-card__row/)
   assert.match(css, /\.dvt-bt-table\s*\{[^}]*border-collapse/)
 })
 
