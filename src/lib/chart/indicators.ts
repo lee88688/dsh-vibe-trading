@@ -5,7 +5,7 @@
  * computed here so toggling/parameter changes need no refetch. Every function is
  * pure and aligned with the input array (null where the window is incomplete).
  */
-import type { ChartBar, ChartIndicator } from './types.js'
+import type { ChartBar, ChartIndicator, ChartIndicatorInput } from './types.js'
 
 export type Maybe = number | null
 
@@ -244,21 +244,73 @@ export function points(times: string[], values: Maybe[]): Point[] {
   return out
 }
 
+/** Per-bar returns from the close series (`pct_change`, first bar null). */
+function returnsOf(closes: Maybe[]): Maybe[] {
+  return closes.map((value, index) => {
+    if (index === 0 || value === null || value === undefined) return null
+    const previous = closes[index - 1]
+    if (previous === null || previous === undefined || previous === 0) return null
+    return value / previous - 1
+  })
+}
+
+/**
+ * The verified `zscore_cumsum` recipe, matching the strategy idiom:
+ * `r = close.pct_change(); sigma = r.rolling(N).std(); (r/sigma).fillna(0).cumsum()`.
+ * The leading warm-up bars contribute zero, exactly like pandas `fillna(0)`.
+ */
+export function zscoreCumsum(bars: ChartBar[], window: number): Maybe[] {
+  const closes: Maybe[] = bars.map((bar) => bar[4])
+  const returns = returnsOf(closes)
+  const sigma = stddev(returns, window, 1)
+  const out: Maybe[] = []
+  let sum = 0
+  for (let index = 0; index < bars.length; index += 1) {
+    const value = returns[index]
+    const deviation = sigma[index]
+    if (value !== null && value !== undefined && deviation !== null && deviation !== undefined && deviation !== 0) {
+      sum += value / deviation
+    }
+    out.push(sum)
+  }
+  return out
+}
+
+/** Resolve an indicator's declared input into a per-bar value series. */
+export function inputValues(bars: ChartBar[], input?: ChartIndicatorInput): Maybe[] {
+  if (input === undefined) return bars.map((bar) => bar[4])
+  if (input === 'returns') return returnsOf(bars.map((bar) => bar[4]))
+  if (typeof input === 'object') return zscoreCumsum(bars, input.window)
+  switch (input) {
+    case 'open':
+      return bars.map((bar) => bar[1])
+    case 'high':
+      return bars.map((bar) => bar[2])
+    case 'low':
+      return bars.map((bar) => bar[3])
+    case 'volume':
+      return bars.map((bar) => bar[5])
+    case 'close':
+    default:
+      return bars.map((bar) => bar[4])
+  }
+}
+
 /** Overlay series for one price-pane indicator. */
 export function overlaySeries(
   bars: ChartBar[],
   indicator: ChartIndicator,
 ): Array<{ id: string; label: string; points: Point[] }> {
   const times = bars.map((bar) => bar[0])
-  const closes: Maybe[] = bars.map((bar) => bar[4])
+  const values = inputValues(bars, indicator.input)
   const window = indicator.window ?? 20
   switch (indicator.kind) {
     case 'ma':
-      return [{ id: `${indicator.id}:ma`, label: indicator.label, points: points(times, sma(closes, window)) }]
+      return [{ id: `${indicator.id}:ma`, label: indicator.label, points: points(times, sma(values, window)) }]
     case 'ema':
-      return [{ id: `${indicator.id}:ema`, label: indicator.label, points: points(times, ema(closes, window)) }]
+      return [{ id: `${indicator.id}:ema`, label: indicator.label, points: points(times, ema(values, window)) }]
     case 'boll': {
-      const bands = bollinger(closes, window, indicator.params?.width ?? 2)
+      const bands = bollinger(values, window, indicator.params?.width ?? 2)
       return [
         { id: `${indicator.id}:mid`, label: `${indicator.label} 中轨`, points: points(times, bands.mid) },
         { id: `${indicator.id}:upper`, label: `${indicator.label} 上轨`, points: points(times, bands.upper) },
@@ -275,9 +327,11 @@ export function subSeries(
   bars: ChartBar[],
   kind: ChartIndicator['kind'],
   params: { window?: number; fast?: number; slow?: number; signal?: number; n?: number; k?: number; d?: number } = {},
+  input?: ChartIndicatorInput,
 ): Array<{ id: string; label: string; type: 'line' | 'histogram'; points: Point[] }> {
   const times = bars.map((bar) => bar[0])
   const closes: Maybe[] = bars.map((bar) => bar[4])
+  const values = inputValues(bars, input)
   switch (kind) {
     case 'momentum':
       return [
@@ -285,18 +339,20 @@ export function subSeries(
           id: `sub:momentum:${params.window ?? 21}`,
           label: `动量${params.window ?? 21}`,
           type: 'line',
-          points: points(times, momentum(closes, params.window ?? 21)),
+          points: points(times, momentum(values, params.window ?? 21)),
         },
       ]
-    case 'volatility':
+    case 'volatility': {
+      const window = params.window ?? 20
       return [
         {
-          id: `sub:volatility:${params.window ?? 20}`,
-          label: `波动率${params.window ?? 20}`,
+          id: `sub:volatility:${window}`,
+          label: `波动率${window}`,
           type: 'line',
-          points: points(times, volatility(closes, params.window ?? 20)),
+          points: points(times, input === undefined ? volatility(closes, window) : stddev(values, window, 1)),
         },
       ]
+    }
     case 'rsi':
       return [{ id: `sub:rsi:${params.window ?? 14}`, label: `RSI${params.window ?? 14}`, type: 'line', points: points(times, rsi(closes, params.window ?? 14)) }]
     case 'atr':

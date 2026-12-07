@@ -742,6 +742,12 @@ def main(argv: list[str] | None = None) -> int:
             f"({smallest.get('chars') if smallest else 0:,}c)",
             elapsed,
         )
+        skill_names = {s.get("name") for s in items}
+        report.check(
+            "plugin chart skill listed",
+            "vibe-trading-chart" in skill_names,
+            f"count={len(skill_names)} chart={'yes' if 'vibe-trading-chart' in skill_names else 'no'}",
+        )
         summary["skill_count"] = body.get("count")
         summary["largest_skill"] = (
             {"name": biggest.get("name"), "chars": biggest.get("chars")} if biggest else None

@@ -13,6 +13,9 @@ import path from 'node:path'
 
 import { resolveRuntimeHome } from '../worker.js'
 import { analyzeStrategySource } from './spec.js'
+import { readChartSpec } from './declaration.js'
+import { parseAnnotations } from './annotations.js'
+import { parseSeries } from './series.js'
 import { resolveRunDir } from './run-key.js'
 import {
   columnIndex,
@@ -25,7 +28,9 @@ import {
 } from './csv.js'
 import {
   CHART_SCHEMA_VERSION,
+  type ChartAnnotation,
   type ChartBar,
+  type ChartCustomSeries,
   type ChartEquity,
   type ChartIndicator,
   type ChartMetrics,
@@ -323,6 +328,7 @@ async function signatureOf(dir: string): Promise<string> {
     'artifacts/rebalance_notes.json',
     'artifacts/risk_xray.json',
     'code/signal_engine.py',
+    'chart_spec.json',
   ]
   const parts: string[] = []
   for (const relative of files) {
@@ -471,6 +477,34 @@ async function readRun(dir: string, runKey: string): Promise<ChartResult> {
     }
   }
 
+  // The plugin-owned sidecar wins over source inference when it declares
+  // indicators. It is validated entry-by-entry: a bad drawing must not hide the
+  // indicators or the rest of the chart.
+  const barsBySymbol = new Map(symbols.map((entry) => [entry.code, entry.bars]))
+  const defaultSymbol = symbolCodes.length === 1 ? symbolCodes[0] : undefined
+  const declared = await readChartSpec(dir)
+  let spec = analyzed.spec
+  const annotations: ChartAnnotation[] = []
+  const customSeries: ChartCustomSeries[] = []
+  if (declared.present) {
+    if (declared.error !== null) notes.push(declared.error)
+    notes.push(...declared.warnings)
+    if (declared.indicators !== null) {
+      spec = {
+        mode: 'declared',
+        indicators: declared.indicators,
+        strategyFile: 'code/signal_engine.py',
+        declaredIn: 'chart_spec.json',
+      }
+    }
+    const parsedAnnotations = parseAnnotations(declared.annotations, barsBySymbol, defaultSymbol)
+    annotations.push(...parsedAnnotations.annotations)
+    notes.push(...parsedAnnotations.notes)
+    const parsedSeries = parseSeries(declared.series, barsBySymbol, defaultSymbol)
+    customSeries.push(...parsedSeries.series)
+    notes.push(...parsedSeries.notes)
+  }
+
   const warnings = runWarningList(card)
   const titleCodes = codes.length > 0 ? codes : symbolCodes
   const run: ChartRunMeta = {
@@ -509,7 +543,9 @@ async function readRun(dir: string, runKey: string): Promise<ChartResult> {
     weights,
     rebalances,
     equity,
-    spec: analyzed.spec,
+    spec,
+    annotations,
+    series: customSeries,
     quality,
   }
   return payload

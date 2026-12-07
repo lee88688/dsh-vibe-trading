@@ -75,6 +75,7 @@ const CSS = `
 }
 .dvt-bt-chart {
   width: 100%;
+  flex: 0 0 auto;
   min-height: 720px;
   border: 1px solid var(--dsw-alias-border-l2);
   border-radius: 8px;

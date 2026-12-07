@@ -10,7 +10,7 @@
 A [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) plugin that puts
 [Vibe-Trading](https://github.com/HKUDS/Vibe-Trading)'s finance research tools, skills, and number
 discipline inside DSH sessions. **DSH runs the agent loop**; Vibe-Trading keeps supplying its tool
-registry, 89 specialist skills, and finance-specific output rules.
+registry, 90 specialist skills, and finance-specific output rules.
 
 Published as [`@monsterlee/dsh-vibe-trading`](https://www.npmjs.com/package/@monsterlee/dsh-vibe-trading)
 on npm; the source lives in this repository.
@@ -26,7 +26,7 @@ on npm; the source lives in this repository.
 - **One worker, no MCP server.** A long-lived Python worker calls Vibe-Trading's
   `build_registry()` directly over newline-delimited JSON-RPC. Startup is roughly 3.7–4.0 s;
   `tools/list` is roughly 0.11 s; `mcp_server` is never imported.
-- **127 tools and 89 skills.** 6 resident tools plus 4 gateway tools are registered when a session
+- **127 tools and 90 skills.** 6 resident tools plus 4 gateway tools are registered when a session
   activates; the other 83 worker tools load on demand through 9 groups (`research`, `research-workflow`,
   `backtest`, `quant`, `verify`, `team`, `trading-reads`, `goals`, `runio`).
 - **Stable prompt cache.** After activation the tool-definition block does not change during the
@@ -39,9 +39,12 @@ on npm; the source lives in this repository.
   upgrading the plugin restores sessions whose logs contain `/vibe-trading on`.
 - **Backtest visualization.** After a backtest turn, a link to that turn's run appears below the
   answer. The right-Sidebar chart shows candlesticks with buy/sell markers, target/actual weights,
-  equity vs benchmark, the drawdown curve, trades and drawdown episodes, plus indicators inferred from
-  the strategy source (with evidence, falling back to MA5/MA20 reference lines). It reads run
-  artifacts only and never patches Vibe-Trading; parse failures are shown verbatim.
+  equity vs benchmark, the drawdown curve, trades and drawdown episodes, plus indicators and drawings.
+  The agent can declare strategy indicators (including their computation input), horizontal/vertical/
+  trend lines, zones and event points in a run-level `chart_spec.json`, and host-recomputed
+  `zscore_cumsum` series; without a declaration the chart falls back to source inference (with evidence,
+  or MA5/MA20 reference lines). It reads run artifacts only and never patches Vibe-Trading; parse
+  failures are shown verbatim.
 - **No host-row overrides.** `cordis.patch.yml` inserts one plugin row and changes nothing else.
   Backtest run-directory I/O uses Vibe-Trading's own `read_file` / `write_file` tools.
 
@@ -169,8 +172,10 @@ a `Release-Gate: verified` footer.
 - **Data sources are best-effort.** Some sources require credentials, rate-limit, or are unreachable
   from a given network. The agent should say “not retrieved” rather than fill gaps from memory.
 - **The backtest chart is reachable only from chat links.** There is no run list or history browser;
-  reopen the link after a refresh. Indicators are L1 inferences from the strategy source (custom
-  formulas are not drawn), and a run with missing artifacts shows the concrete parse error instead of
+  reopen the link after a refresh. Indicators come from the `chart_spec.json` declaration when present,
+  otherwise from L1 source inference (unrecognized/undeclared custom formulas are not drawn). Custom
+  derived series currently only support the host-recomputed `zscore_cumsum` recipe; handwritten points
+  and scripts are not accepted. Runs with missing artifacts show the concrete parse error instead of
   guessed data.
 - **Third-party slash commands have limited UI.** DSH 0.2.2-rc.5 does not draw icons or localized
   titles for non-host commands; `/vibe-trading` appears with its description and input hint only.

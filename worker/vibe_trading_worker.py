@@ -297,6 +297,7 @@ def _build_registry(lean: bool, session_id: str) -> tuple[object, dict]:
             metrics["lean_used"] = use_lean
             metrics["import_path"] = label
             _LEAN_USED = use_lean
+            _attach_plugin_skills(registry)
             return registry, metrics
         except Exception:  # noqa: BLE001 - retry on the plain path
             last_detail = traceback.format_exc()
@@ -313,6 +314,48 @@ def _registry():
     return _REGISTRY
 
 
+def _plugin_skills() -> list:
+    """Load this plugin's own skills from the packaged ``skills/`` directory.
+
+    They use Vibe-Trading's SKILL.md format and are injected into its
+    ``SkillsLoader`` catalogue, so ``vt_list_skills`` / ``vt_load_skill`` see
+    them exactly like bundled skills. Nothing is written into the Vibe-Trading
+    installation or the user's skills directory.
+    """
+    from src.agent.frontmatter import parse_frontmatter
+    from src.agent.skills import Skill
+
+    root = REPO_ROOT / "skills"
+    if not root.is_dir():
+        return []
+    skills: list = []
+    for directory in sorted(root.iterdir()):
+        if not directory.is_dir():
+            continue
+        skill_file = directory / "SKILL.md"
+        if not skill_file.is_file():
+            continue
+        try:
+            meta, body = parse_frontmatter(skill_file.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001 - a broken optional skill must not block startup
+            _log(f"plugin skill skipped: {skill_file}")
+            continue
+        name = str(meta.get("name") or directory.name).strip()
+        if not name:
+            continue
+        skills.append(
+            Skill(
+                name=name,
+                description=str(meta.get("description") or "").strip(),
+                category=str(meta.get("category") or "other").strip() or "other",
+                body=body,
+                dir_path=directory,
+                metadata=meta,
+            )
+        )
+    return skills
+
+
 def _skills_loader():
     """Return the shared SkillsLoader, importing it on first use."""
     global _SKILLS_LOADER
@@ -321,8 +364,27 @@ def _skills_loader():
         from src.agent.skills import SkillsLoader
 
         _SKILLS_LOADER = SkillsLoader()
+        try:
+            existing = {skill.name for skill in _SKILLS_LOADER.skills}
+            extra = [skill for skill in _plugin_skills() if skill.name not in existing]
+            # Insert first so the chart skill is easy to find; VT's own order is
+            # preserved for every other entry.
+            _SKILLS_LOADER.skills[:0] = extra
+        except Exception:  # noqa: BLE001 - optional extension, never fatal
+            _log(f"plugin skills unavailable: {traceback.format_exc()}")
         _log(f"skills loaded: {len(_SKILLS_LOADER.skills)} in {time.perf_counter() - t0:.2f}s")
     return _SKILLS_LOADER
+
+
+def _attach_plugin_skills(registry) -> None:
+    """Point VT's ``load_skill`` tool at the loader that includes our skills."""
+    try:
+        loader = _skills_loader()
+        tool = registry.get("load_skill")
+        if tool is not None and hasattr(tool, "_loader"):
+            tool._loader = loader
+    except Exception:  # noqa: BLE001 - tool surface still works without the extension
+        _log(f"plugin skill loader injection failed: {traceback.format_exc()}")
 
 
 def _truncator():

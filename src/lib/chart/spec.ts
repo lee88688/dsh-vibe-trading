@@ -14,6 +14,7 @@
  *
  * Heuristics never affect execution: this module only reads text.
  */
+import { normalizeDeclaredIndicators } from './declaration.js'
 import type { ChartIndicator, ChartSpec } from './types.js'
 
 interface Found {
@@ -225,111 +226,8 @@ function collectLogicalLines(lines: string[]): Array<{ text: string; lineNo: num
     return null
   }
   if (!Array.isArray(parsed) || parsed.length === 0) return null
-  const indicators: ChartIndicator[] = []
-  for (const entry of parsed.slice(0, MAX_INDICATORS)) {
-    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) continue
-    const value = entry as Record<string, unknown>
-    const kind = String(value.kind ?? '').toLowerCase()
-    if (!isKind(kind)) continue
-    const windowValue = Number(value.window ?? value.lookback ?? value.period)
-    const window = Number.isFinite(windowValue) && windowValue > 0 ? Math.floor(windowValue) : defaultWindow(kind)
-    const indicator: ChartIndicator = {
-      id: idOf(kind, window, kind === 'macd' || kind === 'kdj' || kind === 'boll' ? defaultsFor(kind) : undefined),
-      kind,
-      label: String(value.label ?? labelOf(kind, window)),
-      window,
-      pane: paneOf(kind),
-      source: 'declared',
-    }
-    const params = paramsOf(kind, value.params, window)
-    if (params !== undefined) indicator.params = params
-    indicators.push(indicator)
-  }
-  return indicators.length > 0 ? indicators : null
-}
-
-function isKind(value: string): value is ChartIndicator['kind'] {
-  return (
-    value === 'ma' ||
-    value === 'ema' ||
-    value === 'boll' ||
-    value === 'macd' ||
-    value === 'rsi' ||
-    value === 'kdj' ||
-    value === 'momentum' ||
-    value === 'volatility' ||
-    value === 'atr'
-  )
-}
-
-function defaultWindow(kind: ChartIndicator['kind']): number {
-  switch (kind) {
-    case 'rsi':
-    case 'atr':
-      return 14
-    case 'boll':
-    case 'ma':
-    case 'ema':
-    case 'volatility':
-      return 20
-    case 'kdj':
-    case 'momentum':
-      return 9
-    default:
-      return 1
-  }
-}
-
-function paneOf(kind: ChartIndicator['kind']): 'overlay' | 'separate' {
-  return kind === 'ma' || kind === 'ema' || kind === 'boll' ? 'overlay' : 'separate'
-}
-
-function labelOf(kind: ChartIndicator['kind'], window: number): string {
-  switch (kind) {
-    case 'ma':
-      return `MA${window}`
-    case 'ema':
-      return `EMA${window}`
-    case 'momentum':
-      return `动量${window}`
-    case 'volatility':
-      return `波动率${window}`
-    case 'rsi':
-      return `RSI${window}`
-    case 'atr':
-      return `ATR${window}`
-    case 'kdj':
-      return `KDJ(${window},3,3)`
-    case 'boll':
-      return `BOLL(${window},2)`
-    case 'macd':
-      return 'MACD(12,26,9)'
-  }
-}
-
-function defaultsFor(kind: ChartIndicator['kind']): Record<string, number> | undefined {
-  if (kind === 'macd') return { fast: 12, slow: 26, signal: 9 }
-  if (kind === 'kdj') return { n: 9, k: 3, d: 3 }
-  if (kind === 'boll') return { width: 2 }
-  return undefined
-}
-
-function paramsOf(
-  kind: ChartIndicator['kind'],
-  raw: unknown,
-  window: number,
-): Record<string, number> | undefined {
-  if (raw !== null && typeof raw === 'object' && !Array.isArray(raw)) {
-    const params: Record<string, number> = {}
-    for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
-      const parsed = Number(value)
-      if (Number.isFinite(parsed)) params[key] = parsed
-    }
-    if (Object.keys(params).length > 0) return params
-  }
-  const defaults = defaultsFor(kind)
-  if (defaults === undefined) return undefined
-  return kind === 'kdj' ? { n: window, k: 3, d: 3 } : defaults
+  const normalized = normalizeDeclaredIndicators(parsed)
+  return normalized.indicators.length > 0 ? normalized.indicators : null
 }
 
 /**
@@ -494,7 +392,12 @@ export function analyzeStrategySource(
         : '未从策略源码识别到指标，显示默认 MA5/MA20 参考线'
 
   return {
-    spec: { mode, indicators, strategyFile: options.strategyFile ?? null },
+    spec: {
+      mode,
+      indicators,
+      strategyFile: options.strategyFile ?? null,
+      ...(mode === 'declared' ? { declaredIn: 'signal_engine.py' as const } : {}),
+    },
     note,
   }
 }

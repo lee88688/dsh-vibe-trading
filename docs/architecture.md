@@ -9,7 +9,7 @@
 ## 1. 目标与边界
 
 - 用 DSH 替换 Vibe-Trading 的 agent（LangGraph loop + providers + CLI/API/frontend 全部不启用）。
-- 复用 Vibe-Trading 的**工具、技能与系统提示词的领域纪律**：0.1.18 基线为 82 个 MCP 对外 / 113 个注册表 / 90 份 SKILL.md；本机实装 0.1.19 实测为 **127 个发布工具（118 注册表 + 9 virtual）/ 89 份技能**。
+- 复用 Vibe-Trading 的**工具、技能与系统提示词的领域纪律**：0.1.18 基线为 82 个 MCP 对外 / 113 个注册表 / 90 份 SKILL.md；本机实装 0.1.19 实测为 **127 个发布工具（118 注册表 + 9 virtual）/ 90 份技能（含插件自带 `vibe-trading-chart`）**。
 - 插件是普通宿主插件，装进 profile，**不创建 agent preset**；用命令在**当前会话**激活/取消激活。
 - 不启动 Vibe-Trading 的 MCP server，也不启动它的 API server；直接调用它的 Python 工具注册表。
 - 版本基线：`PINNED_VERSION = 0.1.19`（`src/lib/config.ts` 单一事实源）。默认安装精确固定到该版本，
@@ -47,12 +47,13 @@ dsh-vibe-trading/
 ├─ cordis.patch.yml           # 只插入插件行（不改任何宿主行）
 ├─ src/index.ts               # 插件入口（TypeScript）：commands / init / worker 管理 / 工具与提示词注册
 ├─ src/lib/*.ts               # config/preflight/install/setup-tool/worker/gateway/activate/prompt/verify
-├─ src/lib/chart/             # 回测图表：run 校验/产物解析/指标推断/http route（见 §3.1）
+├─ src/lib/chart/             # 回测图表：run 校验/产物解析/指标推断/chart_spec/http route（见 §3.1）
+├─ skills/                    # 插件自带 VT 技能（worker 注入 SkillsLoader）
 ├─ src/types.ts               # DSH 边界类型
 ├─ client/                    # 客户端半源码（TSX）：状态芯片 / 门禁面板 / 设置页 / 回测图表
 │  ├─ index.tsx               # 客户端入口（构建为 dist/client.js）
 │  ├─ constants.ts            # PLUGIN_ID / 投影 key / tab id
-│  └─ backtest/               # 回测图表 tab、turnTail 链接、指标与样式
+│  └─ backtest/               # 回测图表 tab、turnTail 链接、指标/标注与样式
 ├─ dist/                      # tsc + esbuild 产物（package.json main/exports 指向这里）
 ├─ worker/
 │   └─ vibe_trading_worker.py # Python worker（JSON-RPC，直调 registry）
@@ -125,10 +126,11 @@ VT 所有 `get_runtime_root()/xxx` 路径因此落在 `dsh/work` 下，和原版
    fetch、卸载时 abort；同一资源地址复用已有 tab，刷新后按 key 重新取数。**不维护 run 列表/历史浏览**，
    只能从对话里的链接进入。
 
-**图表内容**：lightweight-charts v5（Apache-2.0，打进 client bundle）绘制 5 个联动 pane：
-K 线（买卖点 marker + MA/EMA/BOLL 叠加）、副图（成交量或策略指标）、目标/实际权重、净值 vs 基准、
-回撤曲线；上方指标卡（总收益/年化/最大回撤/Sharpe/胜率/交易数/基准/超额）、质量徽章与警告、
-回撤区间表、交易明细表、调仓记录、指标来源（含源码行证据）和按标的/离场原因的结构化分解。
+**图表内容**：lightweight-charts v5（Apache-2.0，打进 client bundle）绘制 5 个基础联动 pane：
+K 线（买卖点 marker + MA/EMA/BOLL 叠加 + `chart_spec.json` 的 line/box/point 标注）、副图
+（成交量或策略指标）、目标/实际权重、净值 vs 基准、回撤曲线；若声明了可复算 `series`，每条再加一个
+独立副图。上方指标卡（总收益/年化/最大回撤/Sharpe/胜率/交易数/基准/超额）、质量徽章与警告、
+回撤区间表、交易明细表、调仓记录、指标来源（含输入/源码行证据）和按标的/离场原因的结构化分解。
 区间（1M/3M/6M/1Y/ALL）只改可视范围。
 
 **诊断视图**：回撤区间按 upstream tearsheet 的 running-peak 语义计算（峰值/谷底/恢复、深度、
@@ -138,11 +140,17 @@ peak→trough 与 trough→recovery 日历天数），按深度排序取前 6；
 买入/卖出/主要权重变化；指标来源表列出每个指标的 kind/source/行号证据，识别到但只有库默认参数的
 指标（RSI/MACD/KDJ/BOLL/ATR）标为“参考”。
 
-**指标（L1 推断）**：VT 不导出指标序列，`src/lib/chart/spec.ts` 从 `code/signal_engine.py` 识别
+**指标与声明**：VT 不导出指标序列，`src/lib/chart/spec.ts` 从 `code/signal_engine.py` 识别
 pandas 惯用法（`rolling(N).mean()/std()`、`x / x.shift(N)`、`pct_change`、`ewm(span=N)`、常见常量/
 dict/`self.*` 参数、跨行调用）与 RSI/MACD/KDJ/BOLL/ATR 标识符；每个指标带 line/expression 证据，
-未识别时退回 MA5/MA20 并标注"默认参考线"。**只读文本、不影响回测**；自定义公式未导出时明确不画。
-支持可选字面量 `CHART_INDICATORS = [...]` 声明（优先级高于推断），当前语料中尚无策略使用。
+未识别时退回 MA5/MA20 并标注"默认参考线"。**只读文本、不影响回测**。
+
+`src/lib/chart/declaration.ts` 读取 run 根目录的可选 `chart_spec.json`（agent 通过 VT `write_file`
+写入）：`indicators` 出现时替代 L1（空数组 = 明确不画），`source` 支持基础序列与
+`zscore_cumsum` recipe；`annotations.ts` 校验 line/box/point 的 symbol/time/price 并归一化；
+`series.ts` 只接受白名单 recipe，由 host 从 OHLCV 重算点（不接收手写数据）。非法条目逐条跳过并
+写 quality note，文件整体不可用时回退 L1；`CHART_INDICATORS` 源码字面量作为兼容路径保留。
+图表已内置的权重/净值/回撤/交易/调仓不再通过 sidecar 重复声明。
 
 
 ## 4. 命令与生命周期
@@ -406,7 +414,7 @@ VT 最鲜明的 agent 特色：每个数字必须可追溯到本 session 的工�
 | worker 内存 | lean ≈198 MB / plain ≈241 MB |
 | `tools/list` | ≈0.11s |
 | 工具 schema 总量 | 127 工具 ≈111k 字符（≈28k tok）；注册表 118 个 ≈157k 字符（≈39k tok） |
-| 技能 | 89 份；目录 107 行 ≈20k 字符（≈5k tok）；正文总量 ≈928k 字符 |
+| 技能 | 90 份（含插件自带 `vibe-trading-chart`）；目录 107 行 ≈20k 字符（≈5k tok）；正文总量 ≈933k 字符 |
 | 提示词 | `prompt/vibe-trading.md` ≈27k 字符（≈6.8k tok）；激活后 prompt section ≈49.3k 字符（≈12.3k tok） |
 | 激活后稳态 | ≈12.5k tok/请求（工具定义 ≈1.8k + 提示词 ≈10.9k） |
 

@@ -219,13 +219,21 @@ function sourceLabel(indicator: ChartIndicator): string {
   return '源码推断'
 }
 
+function inputLabel(indicator: ChartIndicator): string {
+  if (indicator.input === undefined) return 'close'
+  if (typeof indicator.input === 'string') return indicator.input
+  return `z(${indicator.input.window})`
+}
+
 /** Where each plotted indicator came from, with the matched source line. */
 function IndicatorEvidence(props: { payload: ChartPayload }): React.ReactElement | null {
   const indicators = props.payload.spec.indicators
   if (indicators.length === 0) return null
   const mode =
     props.payload.spec.mode === 'declared'
-      ? '策略文件声明了 CHART_INDICATORS'
+      ? props.payload.spec.declaredIn === 'chart_spec.json'
+        ? '策略通过 chart_spec.json 声明指标（图表按声明绘制）'
+        : '策略文件声明了 CHART_INDICATORS'
       : props.payload.spec.mode === 'inferred'
         ? '从 code/signal_engine.py 识别；未识别的自定义公式不会出现在图上'
         : '未识别到策略指标，当前显示默认 MA5/MA20 参考线'
@@ -246,7 +254,7 @@ function IndicatorEvidence(props: { payload: ChartPayload }): React.ReactElement
           React.createElement(
             'tr',
             null,
-            ['指标', '类型', '来源', '证据'].map((label) => React.createElement('th', { key: label }, label)),
+            ['指标', '类型', '输入', '来源', '证据'].map((label) => React.createElement('th', { key: label }, label)),
           ),
         ),
         React.createElement(
@@ -258,6 +266,7 @@ function IndicatorEvidence(props: { payload: ChartPayload }): React.ReactElement
               { key: indicator.id },
               React.createElement('td', null, indicator.label),
               React.createElement('td', null, indicator.kind),
+              React.createElement('td', null, inputLabel(indicator)),
               React.createElement(
                 'td',
                 null,
@@ -419,7 +428,9 @@ export function BacktestTabBody(props: any): React.ReactElement {
         setSymbol(result.run.codes[0] ?? result.symbols[0]?.code ?? '')
         setOverlays(result.spec.indicators.filter((indicator) => indicator.pane === 'overlay').map((indicator) => indicator.id))
         setFocus(null)
-        const firstSub = result.spec.indicators.find((indicator) => indicator.pane === 'separate')
+        const firstSub = result.spec.indicators.find(
+          (indicator) => indicator.pane === 'separate' && indicator.input === undefined,
+        )
         setSubKind((firstSub?.kind as SubKind) ?? 'volume')
       })
       .catch((reason) => {
@@ -458,7 +469,8 @@ export function BacktestTabBody(props: any): React.ReactElement {
   }
 
   const subOptions = [
-    ...((payload.spec.indicators.filter((indicator) => indicator.pane === 'separate') as ChartIndicator[]).map((indicator) => ({
+    ...((payload.spec.indicators
+      .filter((indicator) => indicator.pane === 'separate' && indicator.input === undefined) as ChartIndicator[]).map((indicator) => ({
       kind: indicator.kind as SubKind,
       label: indicator.label,
     }))),

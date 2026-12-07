@@ -33,7 +33,7 @@
 ```bash
 pnpm typecheck
 pnpm build
-node tests/run-all.mjs                    # 245/245
+node tests/run-all.mjs                    # 274/274
 node scripts/validate/check_manifest.mjs  # all pass
 node scripts/validate/check_pin.mjs       # PINNED_VERSION 与 _vendor tag/pyproject/uv.lock/venv 一致
 pnpm release:plan                         # 预览自动发版的下一个版本（不发版）
@@ -41,7 +41,7 @@ pnpm hooks:install                        # 安装 commit-msg 钩子（conventio
 pnpm check:docs                           # 文档相对链接可达
 pnpm check:private                        # 个人内容/本机绝对路径扫描（denylist）
 pnpm check:grounding                      # 23/23
-pnpm check:worker                         # 24/24（需外网；离线时可能少 1 项）
+pnpm check:worker                         # 25/25（需外网；离线时可能少 1 项）
 pnpm capture:surface                      # 更新 scripts/validate/worker-surface.json
 pnpm capture:mcp                          # 从 scripts/env/mcp-tools.json 生成 tracked 的 MCP 快照
 pnpm docs:tools                           # 重新生成 docs/tool-surface.md（工具面对照表）
@@ -111,7 +111,13 @@ composer 状态芯片（窄屏 ≤560px 只留图标）、门禁 `turnTail` 面�
 5. 诊断视图：回撤区间表显示 #/深度/高点/谷底/恢复/两段天数；点击一行后图表缩放到该区间、价格/净值/
    回撤 pane 出现半透明竖带，选中行高亮，`重置缩放` 恢复；调仓记录显示最近 20 次买卖与主要变动；
    「指标来源」表和叠加标签能区分「源码推断/策略声明/默认参考」，命名指标带“参考/参数为库默认”。
-6. 解析失败要可见：`run` 不存在 → 404 + `run-not-found`；产物缺失 → 200 + `ok:false` 的
+6. 声明视图：给一个 run 写 `chart_spec.json`（`indicators` + `annotations` + `series` 各一条），刷新图表后
+   `spec.mode=declared`、`spec.declaredIn=chart_spec.json`，价格 pane 出现水平/垂直/趋势线、矩形或点标记，
+   `series` 增加独立副图；「指标来源」表显示输入（close/returns/z(20)）和“策略声明”。删掉/改坏一个标注
+   只跳过该条并出现 quality note，不应让整张图空白。
+7. 回测后同轮提醒：策略含指标但 run 没有 `chart_spec.json` 时，`backtest` 工具结果末尾应出现
+   `[chart] …` 提示（在 `[tool_call_id]` 之前）；已有合法 sidecar 时不出现。
+8. 解析失败要可见：`run` 不存在 → 404 + `run-not-found`；产物缺失 → 200 + `ok:false` 的
    `equity-missing`/`ohlcv-missing` 等，tab 直接显示原因而不是空白。
 
 ## 4. 真实会话测试

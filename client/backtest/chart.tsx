@@ -21,6 +21,7 @@ import {
 import type { ChartBar, ChartIndicator, ChartPayload, ChartTrade } from '../../src/lib/chart/types'
 import type { DrawdownZone } from '../../src/lib/chart/diagnosis'
 import { overlaySeries, subSeries, type Point } from '../../src/lib/chart/indicators'
+import { createAnnotationPrimitive } from './annotations'
 import { createZonePrimitive } from './zones'
 
 export type RangeKey = '1M' | '3M' | '6M' | '1Y' | 'ALL'
@@ -117,7 +118,19 @@ function setRange(chart: any, bars: ChartBar[], range: RangeKey): void {
 
 export function BacktestChart(props: BacktestChartProps): React.ReactElement {
   const hostRef = React.useRef<HTMLDivElement | null>(null)
-  const dependency = `${props.symbol}|${props.overlayIds.join(',')}|${props.subKind}|${props.range}|${props.focus?.nonce ?? 'none'}|${props.zones.length}|${props.themeTick}`
+  const visibleSeries = props.payload.series.filter((entry) => entry.symbol === props.symbol)
+  const derivedIndicators = props.payload.spec.indicators.filter(
+    (entry) => entry.pane === 'separate' && entry.input !== undefined,
+  )
+  const annotationSignature = JSON.stringify(props.payload.annotations.filter((entry) => entry.symbol === props.symbol))
+  const seriesSignature = visibleSeries
+    .map((entry) => `${entry.id}:${entry.points.length}:${entry.points[0]?.value ?? ''}:${entry.points.at(-1)?.value ?? ''}`)
+    .join(',')
+  const derivedSignature = derivedIndicators.map((entry) => `${entry.id}:${JSON.stringify(entry.input)}`).join(',')
+  // 730 is the base pane sum (300+110+90+130+100); a smaller chart makes
+  // lightweight-charts reject every setHeight() and collapses the sub-panes.
+  const chartHeight = 730 + visibleSeries.length * 100 + derivedIndicators.length * 80
+  const dependency = `${props.symbol}|${props.overlayIds.join(',')}|${props.subKind}|${props.range}|${props.focus?.nonce ?? 'none'}|${props.zones.length}|${props.themeTick}|${annotationSignature}|${seriesSignature}|${derivedSignature}`
 
   React.useEffect(() => {
     const host = hostRef.current
@@ -125,7 +138,7 @@ export function BacktestChart(props: BacktestChartProps): React.ReactElement {
     const palette = readPalette()
     const chart = createChart(host, {
       width: host.clientWidth || 640,
-      height: 720,
+      height: chartHeight,
       layout: {
         background: { color: palette.background },
         textColor: palette.text,
@@ -141,15 +154,9 @@ export function BacktestChart(props: BacktestChartProps): React.ReactElement {
       crosshair: { mode: CrosshairMode.Normal },
     })
 
-    // Pane 0 is created with the chart; add the four stacked panes.
-    for (let index = 0; index < 4; index += 1) chart.addPane()
-    const panes = chart.panes()
-    panes[0]?.setHeight(300)
-    panes[1]?.setHeight(110)
-    panes[2]?.setHeight(90)
-    panes[3]?.setHeight(130)
-    panes[4]?.setHeight(100)
-
+    // Pane 0 is created with the chart; add the four base panes plus one pane
+    // per host-recomputed custom series for the selected symbol.
+    for (let index = 0; index < 4 + visibleSeries.length + derivedIndicators.length; index += 1) chart.addPane()
     const symbol = props.payload.symbols.find((entry) => entry.code === props.symbol) ?? props.payload.symbols[0]
     const bars = symbol?.bars ?? []
     const times = bars.map((bar) => bar[0])
@@ -169,6 +176,10 @@ export function BacktestChart(props: BacktestChartProps): React.ReactElement {
     if (markers.length > 0) createSeriesMarkers(candle, markers)
     // Drawdown bands are painted behind the series; a selected episode is stronger.
     candle.attachPrimitive(createZonePrimitive(props.zones, props.focus?.start) as any)
+    const symbolAnnotations = props.payload.annotations.filter((entry) => entry.symbol === symbol?.code)
+    if (symbolAnnotations.length > 0) {
+      candle.attachPrimitive(createAnnotationPrimitive(symbolAnnotations, palette) as any)
+    }
 
     // Overlay lines (MA/EMA/BOLL) on the price pane.
     let overlayColor = 0
@@ -265,6 +276,58 @@ export function BacktestChart(props: BacktestChartProps): React.ReactElement {
     drawdown.setData(equity.dates.map((time, index) => ({ time, value: (equity.drawdown[index] ?? 0) * 100 })))
     drawdown.attachPrimitive(createZonePrimitive(props.zones, props.focus?.start) as any)
 
+    // Host-recomputed custom series, one pane each.
+    visibleSeries.forEach((entry, index) => {
+      if (entry.points.length === 0) return
+      const line = chart.addSeries(LineSeries, {
+        color: OVERLAY_COLORS[index % OVERLAY_COLORS.length],
+        lineWidth: 1,
+        priceLineVisible: false,
+        lastValueVisible: false,
+        title: entry.label,
+      }, 5 + index)
+      line.setData(entry.points)
+    })
+
+    // Indicators declared on a non-close input (e.g. MA of z-score) cannot share
+    // the price scale or the fixed sub pane; give each its own pane.
+    derivedIndicators.forEach((indicator, index) => {
+      const paneIndex = 5 + visibleSeries.length + index
+      const color = OVERLAY_COLORS[(index + 2) % OVERLAY_COLORS.length]!
+      const seriesList =
+        indicator.kind === 'ma' || indicator.kind === 'ema' || indicator.kind === 'boll'
+          ? overlaySeries(bars, indicator).map((entry) => ({ ...entry, type: 'line' as const }))
+          : subSeries(
+              bars,
+              indicator.kind,
+              indicator.params ?? { window: indicator.window },
+              indicator.input,
+            )
+      for (const series of seriesList) {
+        if (series.points.length === 0) continue
+        const api = chart.addSeries(series.type === 'histogram' ? HistogramSeries : LineSeries, {
+          color,
+          lineWidth: 1,
+          priceLineVisible: false,
+          lastValueVisible: false,
+          title: series.label,
+        }, paneIndex)
+        api.setData(series.points)
+      }
+    })
+
+    // Pane proportions are applied after every series exists. setHeight() is
+    // rejected when the requested sum differs from the chart layout; stretch
+    // factors are relative, so they survive later relayouts.
+    const panes = chart.panes()
+    const paneHeights = [300, 110, 90, 130, 100]
+    for (let index = 0; index < visibleSeries.length; index += 1) paneHeights.push(100)
+    for (let index = 0; index < derivedIndicators.length; index += 1) paneHeights.push(80)
+    const totalHeight = paneHeights.reduce((sum, height) => sum + height, 0)
+    paneHeights.forEach((height, index) => {
+      panes[index]?.setStretchFactor(height / totalHeight)
+    })
+
     if (props.focus !== null) {
       // Table row selection wins over the range selector until the range changes.
       chart.timeScale().setVisibleRange({ from: props.focus.start, to: props.focus.end } as any)
@@ -285,5 +348,9 @@ export function BacktestChart(props: BacktestChartProps): React.ReactElement {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dependency])
 
-  return React.createElement('div', { className: 'dvt-bt-chart', ref: hostRef })
+  return React.createElement('div', {
+    className: 'dvt-bt-chart',
+    ref: hostRef,
+    style: { height: `${chartHeight}px` },
+  })
 }

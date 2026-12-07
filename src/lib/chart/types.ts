@@ -66,6 +66,16 @@ export interface ChartEquity {
   activeRet: Array<number | null>
 }
 
+/** Computation input for an indicator: base OHLCV series or a verified recipe. */
+export type ChartIndicatorInput =
+  | 'close'
+  | 'open'
+  | 'high'
+  | 'low'
+  | 'volume'
+  | 'returns'
+  | { recipe: 'zscore_cumsum'; window: number }
+
 /** Indicator the strategy appears to use, inferred from `code/signal_engine.py`. */
 export interface ChartIndicator {
   /** Stable id (`kind:window`), used for toggles. */
@@ -87,6 +97,8 @@ export interface ChartIndicator {
   params?: Record<string, number>
   /** Overlay on the price pane, or its own sub-pane. */
   pane: 'overlay' | 'separate'
+  /** Computation input; omitted means the bar close. */
+  input?: ChartIndicatorInput
   /** How the indicator entered the spec. */
   source: 'inferred' | 'declared' | 'default'
   /**
@@ -105,6 +117,73 @@ export interface ChartSpec {
   indicators: ChartIndicator[]
   /** `code/signal_engine.py` when readable. */
   strategyFile: string | null
+  /** Declaration transport, when `mode` is `declared`. */
+  declaredIn?: 'chart_spec.json' | 'signal_engine.py'
+}
+
+/** Semantic color for an annotation; the client maps it to the live theme. */
+export type ChartAnnotationTone = 'accent' | 'warn' | 'success' | 'muted'
+
+/** Stroke pattern for a line or box border. */
+export type ChartAnnotationLineStyle = 'solid' | 'dashed' | 'dotted'
+
+/** One time/price anchor on a symbol's price pane. */
+export interface ChartAnchor {
+  time: string
+  price: number
+}
+
+interface ChartAnnotationBase {
+  symbol: string
+  label?: string
+  tone?: ChartAnnotationTone
+  lineStyle?: ChartAnnotationLineStyle
+  width?: 1 | 2
+}
+
+/** Horizontal/vertical line, segment or right-extending ray. */
+export interface ChartLineAnnotation extends ChartAnnotationBase {
+  type: 'line'
+  mode: 'horizontal' | 'vertical' | 'segment'
+  price?: number
+  time?: string
+  from?: ChartAnchor
+  to?: ChartAnchor
+  extend?: 'none' | 'right'
+}
+
+/** A price/time rectangle. */
+export interface ChartBoxAnnotation extends ChartAnnotationBase {
+  type: 'box'
+  from: ChartAnchor
+  to: ChartAnchor
+}
+
+/** A single event marker: arrow, dot, square, or a text label. */
+export interface ChartPointAnnotation extends ChartAnnotationBase {
+  type: 'point'
+  time: string
+  price: number
+  icon?: 'arrowUp' | 'arrowDown' | 'circle' | 'square' | 'none'
+}
+
+/** Agent-declared drawing on the price pane of one symbol. */
+export type ChartAnnotation = ChartLineAnnotation | ChartBoxAnnotation | ChartPointAnnotation
+
+/** One point of a host-recomputed custom series. */
+export interface ChartSeriesPoint {
+  time: string
+  value: number
+}
+
+/** A verified custom series computed by the host from a whitelisted recipe. */
+export interface ChartCustomSeries {
+  id: string
+  label: string
+  symbol: string
+  pane: 'separate'
+  source: { recipe: 'zscore_cumsum'; window: number }
+  points: ChartSeriesPoint[]
 }
 
 /** Column whitelist of `artifacts/metrics.csv` we expose as model-readable scalars. */
@@ -149,6 +228,10 @@ export interface ChartPayload {
   rebalances: ChartRebalance[]
   equity: ChartEquity
   spec: ChartSpec
+  /** Declared drawings for the price pane, grouped by symbol. */
+  annotations: ChartAnnotation[]
+  /** Host-recomputed custom series, each drawn in its own pane. */
+  series: ChartCustomSeries[]
   quality: ChartQuality
 }
 

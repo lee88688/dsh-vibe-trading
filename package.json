@@ -42,6 +42,7 @@
     "dist/",
     "cordis.patch.yml",
     "worker/**/*.py",
+    "skills/",
     "toolsets.json",
     "prompt/",
     "locale/*.json",
