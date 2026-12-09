@@ -157,6 +157,9 @@ class SignalEngine:
   图表不会因一个标注错误而空白。
 - 历史 run 没有该文件就回退 L1；agent 也可以在回测完成后补写，不需要重跑。
 - 图表已内置目标/实际权重、净值/基准、回撤、交易和调仓，不要用 `chart_spec.json` 重复声明这些产物。
+- `chart_spec.json` 里的值不需要数字门禁 ref；只有最终回答正文里引用的回测指标才走 `report_figures`。
+  回测指标的 ref 可用 run 目录，或被拒绝时改用 backtest 结果的
+  `[tool_call_id: call-xxxxxxxx]::summary.metrics.<name>`（adapter 也会把 run 目录自动映射到 call id）。
 
 ## 6. 常见诊断顺序
 

@@ -128,6 +128,17 @@ Use it only when the strategy's own derived series matches this formula.
 Do **not** put raw point data, CSV paths, scripts, or arbitrary formulas in the
 spec — that path is deliberately unsupported.
 
+## Finishing touches
+
+- Values inside `chart_spec.json` do **not** need `report_figures` evidence refs:
+  the file is presentation data, not an answer figure.
+- When the final answer quotes backtest metrics (return, drawdown, Sharpe, final
+  value), declare them with `report_figures`; a backtest metric's ref may be the
+  run directory or the backtest result's `[tool_call_id: call-xxxxxxxx]` (for
+  example `call-xxxxxxxx::summary.metrics.final_value`).
+- After writing `chart_spec.json`, stop chart work. Do not open plugin source or
+  generate PNGs just to verify the chart; the Web chart tab is the verification.
+
 ## Do not
 
 - Do not edit `signal_engine.py` to emit chart data; the engine has no chart hook.

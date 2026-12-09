@@ -281,10 +281,92 @@ def main() -> int:
         codes = {row.get("code") for row in (drift.get("issues") or [])}
         check("drifted answer flagged", drift.get("valid") is False or "unvalidated_change" in codes, f"codes={sorted(c for c in codes if c)}")
 
+        # --- backtest run-directory refs (prompt promise -> adapter rewrite) ---
+        ref_session = "validate-backtest-refs"
+        ref_run = ROOT / ".tmp" / "check-grounding-ref-run"
+        ref_run.mkdir(parents=True, exist_ok=True)
+        ref_created = worker.call(
+            "grounding/create",
+            {"session_id": ref_session, "user_message": "Backtest reference check"},
+        )
+        backtest_result = json.dumps(
+            {
+                "status": "ok",
+                "exit_code": 0,
+                "run_dir": str(ref_run),
+                "summary": {
+                    "run_id": "backtest-ref-run",
+                    "initial_cash": 1000000,
+                    "metrics": {
+                        "final_value": 1139381.887845773,
+                        "total_return": 0.1393818878457731,
+                        "max_drawdown": -0.25969801936044445,
+                    },
+                },
+                "artifacts": {},
+                "warnings": [],
+            },
+            ensure_ascii=False,
+        )
+        ref_ingested = worker.call(
+            "grounding/ingest",
+            {
+                "session_id": ref_session,
+                "name": "backtest",
+                "arguments": {"run_dir": str(ref_run)},
+                "result": backtest_result,
+                "call_id": "call-backtest-ref-1",
+                "success": True,
+            },
+        )
+        check(
+            "backtest run-dir mapped to call id",
+            ref_created.get("ok") is True
+            and ref_ingested.get("ok") is True
+            and ref_ingested.get("backtest_call_id") == "call-backtest-ref-1",
+            f"call={ref_ingested.get('backtest_call_id')}",
+        )
+        ref_draft = "期末权益 1139381.887845773，总收益 13.94%，最大回撤 -25.97%。"
+        ref_declared = worker.call(
+            "grounding/declare",
+            {
+                "session_id": ref_session,
+                "figures": [
+                    f"1139381.887845773 | observed | final_value | {ref_run}::metrics.final_value",
+                    f"13.94% | derived | 0.1393818878457731 * 100 = 13.93818878457731 | {ref_run}::metrics.total_return",
+                    f"-25.97% | derived | -0.25969801936044445 * 100 = -25.969801936044445 | {ref_run}::metrics.max_drawdown",
+                ],
+                "draft": ref_draft,
+            },
+        )
+        check(
+            "backtest run-dir refs normalized",
+            ref_declared.get("ok") is True
+            and ref_declared.get("count") == 3
+            and not ref_declared.get("issues"),
+            f"count={ref_declared.get('count')} issues={len(ref_declared.get('issues') or [])}",
+        )
+        ref_call_declared = worker.call(
+            "grounding/declare",
+            {
+                "session_id": ref_session,
+                "figures": [
+                    "1139381.887845773 | observed | final_value | call-backtest-ref-1::summary.metrics.final_value",
+                ],
+                "draft": "期末权益 1139381.887845773。",
+            },
+        )
+        check(
+            "backtest call-id ref fallback",
+            ref_call_declared.get("ok") is True and not ref_call_declared.get("issues"),
+            f"issues={len(ref_call_declared.get('issues') or [])}",
+        )
+
         status = worker.call("grounding/status", {"session_id": session})
         check("status", status.get("ok") is True, f"tools={status.get('tool_results')}")
 
         reset = worker.call("grounding/reset", {"session_id": session})
+        worker.call("grounding/reset", {"session_id": ref_session})
         check("reset", reset.get("existed") is True)
     finally:
         worker.close()

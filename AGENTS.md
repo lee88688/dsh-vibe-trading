@@ -1,7 +1,7 @@
 # AGENTS.md — dsh-vibe-trading 跨会话交接
 
 > 给后续 session / 其他 agent 的最小必要上下文。先读本文件，再看 [docs/README.md](docs/README.md)（文档索引）；细节都在 `docs/`。
-> 最后更新：2026-12-07（图表 L2：`chart_spec.json` 指标/标注/recipe series、插件自带 VT 技能 `vibe-trading-chart`、回测后同轮提醒；决策 D33）。上一条 2026-11-29（默认 README 改为中文（`README.md`），英文版移到 `README.en.md`，顶部语言切换互链）。
+> 最后更新：2026-12-09（回测 ref 归一化：run 目录自动映射到 backtest call id，prompt 补 call-id fallback；决策 D34）。上一条 2026-11-29（默认 README 改为中文（`README.md`），英文版移到 `README.en.md`，顶部语言切换互链）。
 > **公开 git 历史从 0.4.0 开始**（0.2.x–0.3.x 是公开前内部迭代；文中“0.2.7 起/0.3.x 起”是行为溯源，不是公开 tag）。
 
 ## 1. 项目是什么
@@ -44,7 +44,7 @@
 | 适配宿主 | DSH **0.2.2-rc.5**（实测/优化基线）；`engines.dsh = ">=0.2.2-rc.5"`（0.3.4 起，`check_manifest.mjs` 校验形态） |
 | 工具面 | worker **127 个工具**（118 registry + 9 virtual）、**9 个工具组**、advertised **≤89**（worker 面 88 + 本地 `report_figures`；本机缺凭据时目录 83）、未暴露 **39**（hidden 25 + DSH 替代 9 + 网关替代 1 + dropped 4）；90 份技能（含插件自带 `vibe-trading-chart`）。名称跟 VT agent 内部 registry 名（`pattern`/`options_pricing`/`options_payoff`），MCP 门面名只做映射；技能写入、shell、后台任务走 DSH 等价物。**逐工具清单见 [docs/tool-surface.md](docs/tool-surface.md)** |
 | 数字门禁 | **默认开启**（D18）；`report_figures` 工具化，正文不出现 figures 块；预算耗尽后默认只出轮末面板（`onFailure: panel`，D25） |
-| 本地基线 | `pnpm verify`（274 测试 + manifest）、`check_pin.mjs` 0 FAIL、`check_worker.py` 25/25（外网离线时可能少 1 项）、`check_grounding.py` 23/23 |
+| 本地基线 | `pnpm verify`（274 测试 + manifest）、`check_pin.mjs` 0 FAIL、`check_worker.py` 25/25（外网离线时可能少 1 项）、`check_grounding.py` 26/26 |
 
 改动历史看 `git log --oneline`；**任务/待办用 GitHub Issues**，本文件不维护任务清单。
 
@@ -171,7 +171,7 @@ pnpm hooks:install                        # commit-msg 钩子（conventional com
 pnpm release:plan                         # 预览自动发版会推出的版本（不发版）
 pnpm check:docs                           # 文档相对链接可达
 pnpm check:private                        # 个人内容/本机绝对路径扫描（denylist）
-pnpm check:grounding                      # 23/23
+pnpm check:grounding                      # 26/26
 pnpm check:worker                         # 25/25（需外网；本机 Yahoo 不可达 → 24/25，唯一 FAIL 是 stderr 告警检查）
 pnpm capture:surface                      # 更新 scripts/validate/worker-surface.json
 pnpm capture:mcp                          # 从 scripts/env/mcp-tools.json 生成 tracked 的 MCP 快照

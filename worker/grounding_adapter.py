@@ -179,6 +179,90 @@ def _adapt_correction_prompt(text: str) -> str:
     return adapted
 
 
+def _scope_key(value: Any) -> str:
+    """Normalize a run-directory/path ref for alias matching."""
+    text = str(value or "").strip().strip("`'\"")
+    if not text:
+        return ""
+    return os.path.normcase(os.path.normpath(text))
+
+
+def _backtest_run_aliases(result: str, run_dir: str) -> list[str]:
+    """Aliases the model may use for one backtest: full path, basename, run id."""
+    aliases: list[str] = []
+    for raw in (run_dir, os.path.basename(run_dir)):
+        key = _scope_key(raw)
+        if key and key not in aliases:
+            aliases.append(key)
+    try:
+        payload = json.loads(result)
+        summary = payload.get("summary") if isinstance(payload, dict) else None
+        run_id = summary.get("run_id") if isinstance(summary, dict) else None
+        key = _scope_key(run_id)
+        if key and key not in aliases:
+            aliases.append(key)
+    except Exception:  # noqa: BLE001 - run_id is an optional alias
+        pass
+    return aliases
+
+
+def _rewrite_scope_token(token: str, mapping: Mapping[str, str]) -> str:
+    """Replace one run-directory token with its exact backtest call id."""
+    raw = token.strip().strip("`'\"")
+    if not raw:
+        return token
+    key = _scope_key(raw)
+    if key in mapping:
+        return mapping[key]
+    # A file or subpath under the run directory still names that one output.
+    for alias, call_id in sorted(mapping.items(), key=lambda item: len(item[0]), reverse=True):
+        if key == alias or key.startswith(alias + os.sep) or key.startswith(alias + "/"):
+            return call_id
+    # ``backtest::<run_dir>``: the backtest tool only says what the output is.
+    if raw.lower().startswith("backtest::"):
+        inner = raw.split("::", 1)[1]
+        inner_key = _scope_key(inner)
+        if inner_key in mapping:
+            return mapping[inner_key]
+        for alias, call_id in sorted(mapping.items(), key=lambda item: len(item[0]), reverse=True):
+            if inner_key == alias or inner_key.startswith(alias + os.sep) or inner_key.startswith(alias + "/"):
+                return call_id
+    return token
+
+
+def _rewrite_backtest_ref(ref: str, mapping: Mapping[str, str]) -> str:
+    """Rewrite run-directory refs to the call id the ledger can resolve."""
+    original = ref.strip()
+    if not original or not mapping:
+        return ref
+    # Comparisons/multi-run derivations use ``rp, ew`` or ``rp::sharpe, ew::sharpe``.
+    comma_parts = [part.strip() for part in re.split(r"\s*,\s*", original) if part.strip()]
+    if len(comma_parts) > 1:
+        return ", ".join(_rewrite_backtest_ref(part, mapping) for part in comma_parts)
+    scope, sep, field = original.partition("::")
+    scope_token = scope.strip().strip("`'\"")
+    rewritten = _rewrite_scope_token(scope, mapping)
+    if rewritten == scope_token:
+        # ``backtest::rp`` / ``backtest::rp::sharpe``: the alias is in the tail.
+        field_token = field.strip().strip("`'\"")
+        rewritten = _rewrite_scope_token(field, mapping)
+        if rewritten != field_token:
+            return rewritten
+        return original
+    if not sep:
+        return rewritten
+    return f"{rewritten}::{field.strip()}"
+
+
+def _rewrite_declaration(line: str, mapping: Mapping[str, str]) -> str:
+    """Rewrite the ref column of one normalized ``value | role | note | ref`` line."""
+    parts = [part.strip() for part in re.split(r"[|｜]", line)]
+    if len(parts) != 4:
+        return line
+    parts[3] = _rewrite_backtest_ref(parts[3], mapping)
+    return " | ".join(parts)
+
+
 class GroundingAdapter:
     """One ``GroundingLedger`` per DSH session, created on demand."""
 
@@ -189,6 +273,11 @@ class GroundingAdapter:
         self._declarations: dict[str, list[str]] = {}
         self._last_validated: dict[str, str] = {}
         self._suppressions: dict[str, list[dict[str, Any]]] = {}
+        # Backtest run directories are the model-facing refs in the VT prompt,
+        # but the grounding ledger's summary evidence is not artifact-scoped.
+        # Keep the run-dir -> call-id map so declarations can be rewritten to
+        # the exact evidence source the gate can resolve.
+        self._backtest_calls: dict[str, dict[str, str]] = {}
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -215,6 +304,7 @@ class GroundingAdapter:
         self._declarations[session_id] = []
         self._last_validated.pop(session_id, None)
         self._suppressions[session_id] = []
+        self._backtest_calls.pop(session_id, None)
         self._meta[session_id] = {
             "run_dir": str(target),
             "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
@@ -229,6 +319,7 @@ class GroundingAdapter:
         self._declarations.pop(session_id, None)
         self._last_validated.pop(session_id, None)
         self._suppressions.pop(session_id, None)
+        self._backtest_calls.pop(session_id, None)
         return {"ok": True, "session_id": session_id, "existed": existed}
 
     def status(self, params: Mapping[str, Any]) -> dict[str, Any]:
@@ -312,14 +403,32 @@ class GroundingAdapter:
             )
         except Exception as error:  # evidence is best-effort: never break a tool call
             return {"ok": False, "error": f"{type(error).__name__}: {error}"}
+        # The VT prompt tells the model to reference a backtest by its run
+        # directory. The ledger's summary evidence is not artifact-scoped, so
+        # remember the exact call id and rewrite those refs in ``declare``.
+        backtest_call = None
+        if success and tool_name == "backtest":
+            try:
+                payload = json.loads(result)
+                run_dir = payload.get("run_dir") if isinstance(payload, dict) else None
+            except Exception:  # noqa: BLE001 - malformed output has no run dir
+                run_dir = None
+            if isinstance(run_dir, str) and run_dir.strip():
+                mapping = self._backtest_calls.setdefault(session_id, {})
+                for alias in _backtest_run_aliases(result, run_dir):
+                    mapping[alias] = call_id
+                backtest_call = call_id
         meta = self._meta.setdefault(session_id, {})
         meta["tool_results"] = int(meta.get("tool_results", 0)) + 1
+        if backtest_call is not None:
+            meta["backtest_refs"] = int(meta.get("backtest_refs", 0)) + 1
         return {
             "ok": True,
             "session_id": session_id,
             "identity_status": ledger.identity_status,
             "evidence_chars": len(result),
             "tool_results": meta["tool_results"],
+            **({"backtest_call_id": backtest_call} if backtest_call is not None else {}),
         }
 # -- declarations ------------------------------------------------------
 
@@ -340,6 +449,12 @@ class GroundingAdapter:
                 problems.append({"index": index, "code": "declaration_format", "reason": problem})
             if fixed is not None:
                 normalized.append(fixed)
+        # Normalize the VT-prompt run-directory refs to the exact backtest call
+        # id the ledger recorded; this is the only form its summary evidence
+        # can be resolved from.
+        backtest_mapping = self._backtest_calls.get(session_id) or {}
+        if backtest_mapping and not problems:
+            normalized = [_rewrite_declaration(line, backtest_mapping) for line in normalized]
         # A derived figure must carry a formula the validator can evaluate.
         if not problems:
             try:
@@ -429,6 +544,13 @@ class GroundingAdapter:
                         if hint
                     )
                     if any(_fix_hint(issue) for issue in issues)
+                    else ""
+                )
+                + (
+                    "\n回测 ref 提示：若 run 目录仍未被接受，请使用 backtest 工具结果末尾的 "
+                    "`[tool_call_id: call-xxxxxxxx]`，例如 `call-xxxxxxxx::summary.metrics.<name>`。"
+                    if any(issue.get("code") in ("unknown_call_id", "value_mismatch") for issue in issues)
+                    and self._backtest_calls.get(session_id)
                     else ""
                 )
                 + "\n修正数字或补充 observed/derived 依据后重新调用 report_figures；不要向用户输出这些数字的版本。"

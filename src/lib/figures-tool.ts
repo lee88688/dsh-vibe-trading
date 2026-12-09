@@ -37,6 +37,7 @@ export function createFiguresTool(grounding: any) {
       'Declare the figures your answer will cite and validate them before release. Submit "value | role | note | ref" ' +
       'lines (roles: observed/derived/proposed/cited/count) plus the exact draft answer; returns issues to fix. ' +
       'Calling again with an empty figures list re-checks a draft against the declarations already recorded. ' +
+      'Backtest metrics may use the run directory or the backtest result [tool_call_id] call id as ref. ' +
       'Never print a figures code block in the answer itself.',
     parameters: FIGURES_PARAMETERS,
     output: TEXT_OUTPUT,

@@ -250,7 +250,13 @@ Follow-up on a backtest already run: its result names the absolute `run_dir`, an
   A backtest's output (its metrics, weights, trades, p-values, final value) is
   `observed` with the backtest's run directory as `ref`, e.g. `rp`, or the file
   you read, e.g. `rp/artifacts/target_positions.csv`; two backtests are two
-  directories, so a comparison names each one (`rp::sharpe`, `ew::sharpe`);
+  directories, so a comparison names each one (`rp::sharpe`, `ew::sharpe`).
+  The backtest result's `[tool_call_id: call-xxxxxxxx]` footer is also a valid
+  `ref` for its output; if a run-directory ref is rejected as
+  `unknown_call_id` or `value_mismatch`, re-declare with
+  `call-xxxxxxxx::summary.metrics.<name>` (for example
+  `call-xxxxxxxx::summary.metrics.final_value`) — the adapter normalizes the
+  directory form, the call-id form is the exact fallback;
   `derived` — arithmetic on observed values (`note`: the formula; ALL data
   operands, including numerators and denominators, must be observed; `ref`:
   where they came from, e.g. `rp, ew` for a difference between two backtests).
