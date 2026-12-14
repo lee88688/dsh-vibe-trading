@@ -5,7 +5,7 @@
 [![CI](https://github.com/lee88688/dsh-vibe-trading/actions/workflows/ci.yml/badge.svg)](https://github.com/lee88688/dsh-vibe-trading/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/@monsterlee/dsh-vibe-trading)](https://www.npmjs.com/package/@monsterlee/dsh-vibe-trading)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![DSH](https://img.shields.io/badge/DSH-%E2%89%A50.2.2--rc.5-4E6DD4)](https://github.com/deepseek-ai/deepseek-harness)
+[![DSH](https://img.shields.io/badge/DSH-%E2%89%A50.3.0--rc.2-4E6DD4)](https://github.com/deepseek-ai/deepseek-harness)
 
 A [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) plugin that puts
 [Vibe-Trading](https://github.com/HKUDS/Vibe-Trading)'s finance research tools, skills, and number
@@ -15,7 +15,7 @@ registry, 89 specialist skills, and finance-specific output rules.
 Published as [`@monsterlee/dsh-vibe-trading`](https://www.npmjs.com/package/@monsterlee/dsh-vibe-trading)
 on npm; the source lives in this repository.
 
-> **Status:** pre-1.0, verified against DSH `0.2.2-rc.5` and `vibe-trading-ai` `0.1.19` on a Windows
+> **Status:** pre-1.0, verified against DSH `0.3.0-rc.2` and `vibe-trading-ai` `0.1.19` on a Windows
 > 11 web profile. The GitHub Actions workflow builds and tests on Linux and Windows.
 > This is an independent community integration, **not** an official HKUDS project.
 >
@@ -44,8 +44,8 @@ on npm; the source lives in this repository.
 
 | Component | Version | Notes |
 |---|---|---|
-| DSH | `>=0.2.2-rc.5` | Declared as `engines.dsh`; older hosts skip the bundle |
-| Node.js | `>=24.9.0` | DSH's own requirement; tested with Node 24.9 |
+| DSH | `>=0.3.0-rc.2` | Declared as `engines.dsh`; older hosts skip the bundle |
+| Node.js | `^24.22.3 \|\| >=26.13.1` | Matches DSH 0.3.0's `engines.node` (CI uses 24.22.3) |
 | pnpm | 12.x | Used to install and build the checkout |
 | Python | 3.12 | Used by `/vibe-trading init` to create the worker venv |
 | Network | PyPI + data sources | `init` installs `vibe-trading-ai`; market tools need data access |
@@ -88,7 +88,7 @@ git clone https://github.com/lee88688/dsh-vibe-trading.git
 cd dsh-vibe-trading
 pnpm install        # installs dev dependencies; "prepare" builds dist/
 pnpm hooks:install  # commit-msg hook: conventional commits + release gate
-pnpm verify         # optional: typecheck + build + 207 tests + manifest checks
+pnpm verify         # optional: typecheck + build + 236 tests + manifest checks
 ```
 
 Install the checkout directory with `plugin_manager install_bundle target = "<absolute path>"`, or use
@@ -129,7 +129,7 @@ pnpm verify       # typecheck + build + unit tests + manifest
 pnpm verify:all   # + docs/private/tools/pin/surface/worker/grounding
 ```
 
-Current baseline: **207/207** Node tests, manifest checks pass, and `check_pin.mjs` reports 0 failures.
+Current baseline: **236/236** Node tests, manifest checks pass, and `check_pin.mjs` reports 0 failures.
 The Python checks (`check:worker`, `check:grounding`) need `uv sync` and network access; see
 [docs/development.md](docs/development.md) §2. CI runs the Node checks on Linux and Windows.
 
@@ -144,7 +144,7 @@ a `Release-Gate: verified` footer.
 | [AGENTS.md](AGENTS.md) | Cross-session handoff: rules, environment, code map, debugging |
 | [docs/README.md](docs/README.md) | Documentation index and maintenance rules |
 | [docs/architecture.md](docs/architecture.md) | Design facts and component boundaries |
-| [docs/decisions.md](docs/decisions.md) | Recorded design decisions (D1–D28) |
+| [docs/decisions.md](docs/decisions.md) | Recorded design decisions (D1–D29) |
 | [docs/number-verification.md](docs/number-verification.md) | Identity/evidence/figures gate and calculation tools |
 | [docs/data-sources.md](docs/data-sources.md) | Market-data sources, failure modes, user configuration |
 | [docs/development.md](docs/development.md) | Setup, checks, real-session testing, release steps |
@@ -163,7 +163,7 @@ a `Release-Gate: verified` footer.
   accepting unverified numbers.
 - **Data sources are best-effort.** Some sources require credentials, rate-limit, or are unreachable
   from a given network. The agent should say “not retrieved” rather than fill gaps from memory.
-- **Third-party slash commands have limited UI.** DSH 0.2.2-rc.5 does not draw icons or localized
+- **Third-party slash commands have limited UI.** DSH 0.3.0-rc.2 does not draw icons or localized
   titles for non-host commands; `/vibe-trading` appears with its description and input hint only.
 - **Profile settings apply at different times.** `verification.*` and worker timeouts apply to the next
   tool call; `skills.mode` only affects the next activation.
