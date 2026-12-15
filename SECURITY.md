@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-This is a pre-1.0 project. Security fixes target the latest `0.4.x` release and `main`. Older 0.2.x/0.3.x
+This is a pre-1.0 project. Security fixes target the latest `0.5.x` release and `main`. Older 0.2.x–0.4.x
 tags are kept for reference but are not actively maintained.
 
 ## Reporting a vulnerability

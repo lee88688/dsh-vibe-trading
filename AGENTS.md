@@ -1,7 +1,7 @@
 # AGENTS.md — dsh-vibe-trading 跨会话交接
 
 > 给后续 session / 其他 agent 的最小必要上下文。先读本文件，再看 [docs/README.md](docs/README.md)（文档索引）；细节都在 `docs/`。
-> 最后更新：2026-11-29（默认 README 改为中文（`README.md`），英文版移到 `README.en.md`，顶部语言切换互链）。上一条 2026-11-25（**自动发版**：conventional commits → 版本推导 → tag → 派发 `publish.yml` OIDC 发布；新增 `commit` / `release-gate` skill 与 commit-msg 钩子，风险面变更必须有 `Release-Gate: verified`；发布说明改由提交生成）。
+> 最后更新：2026-12-14（DSH 0.3.0-rc.2 适配：plugin-record 桥迁到 `dsh-session-store`、插件页配置 seat 改按 bundle 名/行 key、`engines.dsh` 抬到 `>=0.3.0-rc.2`、Node 范围对齐 `^24.22.3 || >=26.13.1`；决策 D29）。上一条 2026-11-29（默认 README 改为中文（`README.md`），英文版移到 `README.en.md`，顶部语言切换互链）。
 > **公开 git 历史从 0.4.0 开始**（0.2.x–0.3.x 是公开前内部迭代；文中“0.2.7 起/0.3.x 起”是行为溯源，不是公开 tag）。
 
 ## 1. 项目是什么
@@ -21,13 +21,13 @@
   `pip install vibe-trading-ai==0.1.19`；`/vibe-trading init --latest` 才跟随最新（结果会标"未验证"，`status`/`on` 告警但不阻断）。
   `_vendor/Vibe-Trading` 必须 checkout 到同一 tag，`pyproject.toml`/`uv.lock`/运行时 venv 都必须一致：
   `node scripts/validate/check_pin.mjs` **0 FAIL** 才算对齐（WARN 是提示；`--strict` 时 WARN 也算失败）；升级流程见 **skill `vt-version-pin`**。
-- 宿主：DeepSeek Harness（本机 web profile 实测 **0.2.2-rc.5**；Desktop 侧另有 0.2.2-rc.3；不同机器/CLI 的 profile 名可能不同）
-- **宿主版本下限**：`package.json` 声明 `engines.dsh: ">=0.2.2-rc.5"`（0.3.4 起）。DSH app-boot 用
+- 宿主：DeepSeek Harness（本机 web profile 实测 **0.3.0-rc.2**；Desktop 侧版本可能不同；不同机器/CLI 的 profile 名可能不同）
+- **宿主版本下限**：`package.json` 声明 `engines.dsh: ">=0.3.0-rc.2"`（0.5.1 起，决策 D29）。DSH app-boot 用
   `semver.satisfies(version, range, { includePrerelease: true })` 单独判定 `engines.dsh`（忽略 peers），
   不满足时**在 profile 加载阶段跳过本 bundle**（`skippedBundles`，不是运行期报错）；`workspace:` 范围一律不满足。
-  下限对齐"插件按哪个宿主优化/验证"：0.3.2 的修复按 rc.5 的契约写成（谓词/消息来源/主题变量），因此 rc.1–rc.4
-  的宿主会被跳过，需要先升级宿主（Desktop 侧由使用者自行升级到 rc.5）。更高版本（含未来 pre-release）自动放行，
-  不需要跟着 DSH 改范围。
+  下限对齐"插件按哪个宿主优化/验证"：当前按 0.3.0-rc.2 的契约写成（plugin-record 桥、配置 seat key、事件/服务形态），
+  更老的宿主会被跳过，需要先升级宿主。更高版本（含未来 pre-release）自动放行，不需要跟着 DSH 改范围。
+  `engines.node` 直接对齐 DSH 0.3.0 自身的范围 `^24.22.3 || >=26.13.1`（CI 与 `.nvmrc` 用 24.22.3）。
   实测拒绝形态：`dsh: skipping profile bundle "dsh-vibe-trading": … incompatible with dsh <版本>: requirements
   {"engines.dsh":">=…"}`（stderr，bundle 被跳过而非半载入）；被跳过时 profile `cordis.patch.yml` 里的该行覆盖会
   报 `patch: entry "dsh-vibe-trading" not found`——属预期，升级宿主、换兼容插件版本，或对"精确插件版本 + 精确宿主版本"
@@ -41,10 +41,10 @@
 | 插件版本 | `package.json` 的 `version`（由发版流水线写回，不要手改；profile 里 link 安装，reload 后加载当前 dist）；`main`/`exports` → `dist/index.js`；bundle patch 只有一条 `- insert:`（不 override 宿主行） |
 | 发布形态 | npm **`@monsterlee/dsh-vibe-trading`**（public，`publishConfig.access=public`）+ GitHub 源码；**自动发版**：push main → CI 绿 → `.github/workflows/release.yml` 按 conventional commits（`scripts/dev/release-plan.mjs` + `release-policy.json`）算版本、写回 `package.json`、打 tag，再派发 `.github/workflows/publish.yml`（OIDC，tag ref）发布 npm + 生成 GitHub Release；`AUTO_RELEASE` 仓库变量是总开关 |
 | 适配运行时 | vibe-trading-ai **0.1.19**（`PINNED_VERSION`，单一事实源 `src/lib/config.ts`） |
-| 适配宿主 | DSH **0.2.2-rc.5**（实测/优化基线）；`engines.dsh = ">=0.2.2-rc.5"`（0.3.4 起，`check_manifest.mjs` 校验形态） |
+| 适配宿主 | DSH **0.3.0-rc.2**（实测/优化基线）；`engines.dsh = ">=0.3.0-rc.2"`（0.5.1 起，`check_manifest.mjs` 校验形态） |
 | 工具面 | worker **127 个工具**（118 registry + 9 virtual）、**9 个工具组**、advertised **≤89**（worker 面 88 + 本地 `report_figures`；本机缺凭据时目录 83）、未暴露 **39**（hidden 25 + DSH 替代 9 + 网关替代 1 + dropped 4）；89 份技能。名称跟 VT agent 内部 registry 名（`pattern`/`options_pricing`/`options_payoff`），MCP 门面名只做映射；技能写入、shell、后台任务走 DSH 等价物。**逐工具清单见 [docs/tool-surface.md](docs/tool-surface.md)** |
 | 数字门禁 | **默认开启**（D18）；`report_figures` 工具化，正文不出现 figures 块；预算耗尽后默认只出轮末面板（`onFailure: panel`，D25） |
-| 本地基线 | `pnpm verify`（207 测试 + manifest）、`check_pin.mjs` 0 FAIL、`check_worker.py` 24/24（外网离线时可能少 1 项）、`check_grounding.py` 23/23 |
+| 本地基线 | `pnpm verify`（236 测试 + manifest）、`check_pin.mjs` 0 FAIL、`check_worker.py` 24/24（外网离线时可能少 1 项）、`check_grounding.py` 23/23 |
 
 改动历史看 `git log --oneline`；**任务/待办用 GitHub Issues**，本文件不维护任务清单。
 
@@ -87,7 +87,7 @@
     流程见 skill `vt-version-pin`；任一处不一致，等于测试跑的不是用户装的版本。
     升级 **DSH 宿主**（不是 vibe-trading-ai）时：先跑一遍真实会话 smoke（`/vibe-trading on` + 工具 + 门禁），
     把宿主差异写进 §8，然后把 `engines.dsh` 下限抬到新的优化基线——本插件的策略是"跟着验证过的宿主版本走"
-    （当前 `>=0.2.2-rc.5`）；抬高意味着旧 profile 里本 bundle 会被跳过，旧宿主（Desktop 等）需同步升级，
+    （当前 `>=0.3.0-rc.2`）；抬高意味着旧 profile 里本 bundle 会被跳过，旧宿主（Desktop 等）需同步升级，
     过渡期可用 `plugin_manager set_version_exemption` 对精确版本对临时放行。
 12. **行为配置不要写回 `config.json`**：`verification` / `skills` / `worker` 的默认值在
     `src/lib/settings.ts`（`SETTING_DEFAULTS` + Loader `Config` schema），是 **profile 级**设置。
@@ -141,7 +141,7 @@ worker/vibe_trading_worker.py   长驻 Python worker（newline JSON-RPC）
 prompt/vibe-trading.md         移植的领域提示词（正文 ≈6.8k tok；激活后 prompt section ≈12.3k tok）
 toolsets.json                 staticCore 5 + 9 组 + virtualTools 6 + credentialGated + hidden/dropped + localTools
 client.js                    客户端半：状态芯片 + turnTail 门禁面板 + 插件页「配置」表单
-tests/                        207 个 node:test（import dist/）
+tests/                        236 个 node:test（import dist/）
 scripts/dev/release-plan.mjs  版本推导：conventional commits → bump / Release-As / 风险闸 / release notes
 scripts/dev/release-policy.json 唯一策略源：type→版本、风险路径、footer/Marker
 scripts/dev/check-commit.mjs  提交格式 + Release-Gate 检查（commit-msg 钩子与 CI 共用）
@@ -160,7 +160,8 @@ docs/                         见 [docs/README.md](docs/README.md)；工具面�
 ```bash
 pnpm typecheck
 pnpm build
-node tests/run-all.mjs                    # 207/207
+node tests/run-all.mjs                    # 236/236
+pnpm check:tests                          # 文档里的测试数与实际一致（会重跑测试）
 node scripts/validate/check_manifest.mjs  # all pass
 node scripts/validate/check_pin.mjs       # PINNED_VERSION 与 _vendor tag/pyproject/uv.lock/venv 一致
 pnpm hooks:install                        # commit-msg 钩子（conventional commits + Release-Gate）
@@ -227,23 +228,40 @@ node scripts/dev/command-smoke.mjs        # 命令冒烟（不写 profile）
   不要重发同一版本。
 - **profile 设置**：值是 volatile Loader 引用，保存后原地提交（不重挂、不打断会话）；但 `skills.mode`
    只影响**下一次激活**（提示词在激活时组装），门禁/worker 参数对已激活会话立即生效；
-  - 插件页的「配置」表单由 client 半注册（`plugins.bundle.config`，key `dsh-vibe-trading`），
+  - 插件页的「配置」表单由 client 半注册。DSH 0.3.0 的 seat key 变了：bundle 页读
+    `plugins.bundle.config`，key = **bundle 包名**（`@monsterlee/dsh-vibe-trading`）；行页读
+    `plugins.row.config`，key = `<包名>#dsh-vibe-trading`。两处都注册（只注册行 id 的 0.2.x key 会让表单不出现）。
     宿主若没有 `configForms`/settings 服务则不注册；此时 `/vibe-trading config set` 会提示改用 profile 文件；
   - 冷启动 ~17s（init 后台预热后热启动 ~4s）；
 - 热重载/升级会 dispose 活跃会话的工具，但 0.2.7 起带 `/vibe-trading on` 历史的会话自动恢复；进行中的 turn 仍可能被打断；
 - `driver/` 仅测试用，在修改插件之后需要开始测试就需要加载，中途可以不考虑禁止
-- **DSH 0.2.2-rc.5 适配要点**（2026-11-19 升级核对，0.3.2 修复）：
-  - `ToolDefinition.isConcurrencySafe` 在 rc.5 是**谓词** `(args) => boolean`，宿主会调用它；传布尔值会在
-    `dsh-tools/pipeline.js` 里抛错并被吞掉 → 所有工具静默退化为串行。已改为 `() => Boolean(tool.readonly)`。
-  - rc.5 的 `user/message` 里混入宿主注入的 `runtime-context` / `time-context` 等（`<system-reminder>` 包裹）；
-    identity 门禁只接收 `source.kind === 'user'`（无 source 的旧记录仍按旧逻辑接收）。
-  - `Session.snapshotEvents()` 在 rc.5 标为 deprecated（仍可用）；自动恢复的 intent 折叠仍在用它，
-    迁移到投影句柄是后续任务。
-  - `agent/turn-stopping` 在 rc.5 是 **serial** 事件（`(payload, signal)`，无 `next`）；现有 `finish(next)` 兼容两种形态，不必删。
-  - profile patch 写入（插件页保存 / `config set`）**不保证永远走 volatile 原地提交**：实测一次在激活进行中写入触发了
-    插件 remount（活跃会话工具被 dispose，约 16s 后按 intent 自动恢复）。写配置尽量在没有活跃 turn 时做；
+- **DSH 0.3.0-rc.2 适配要点**（2026-12-14 升级核对，决策 D29）：
+  - `appendPluginRecord` / `pluginRecordOf` 已从 `@deepseek-ai/dsh-session` 迁到
+    `@deepseek-ai/dsh-session-store`（Session 实现所在的包；迁移在 0.2.3-alpha 系列完成，0.3.0-rc.2 的
+    `dsh-session` 已不再导出）。`gate-record.ts` 逐包解析新包→旧包，任一步失败（解析/导入/无导出）记录原因并继续；
+    锚点 `process.argv[1]` 先 realpath 再 `createRequire`（POSIX 全局安装是 `bin/` 软链，否则宿主嵌套包解析不到）；
+    不改会让门禁面板记录静默退回 disclosure 文本（`onFailure: panel` 实际变 disclose）。
+  - **`client.js` 整文件包 IIFE**：宿主把各 bundle 的 client.js 当 classic script 拼进 combo，在主 realm 用
+    `<script>` 执行；HMR/关闭再开启/升级会在**同一 realm 重跑**。顶层 `const`/`let` 第二次执行直接
+    `SyntaxError: Identifier ... has already been declared`（chip/门禁面板/配置页全部失效直到刷新），
+    所以顶层只能有 IIFE（`tests/client.test.mjs` 有同 context 二次执行测试，`check_manifest` 也做了静态守卫）。
+  - 插件页「配置」seat key 变更（见上文 profile 设置）：bundle 页按 bundle 包名、行页按 `<包名>#<行 id>`。
+  - **profile 行名与 bundle 名都必须等于 scoped 包名**：旧 profile 若残留 `- id: dsh-vibe-trading` +
+    `name: dsh-vibe-trading`（D27 scoped 改名前的写法），`settings.update` 不把它当该行的覆盖层，会追加一条
+    新行，旧行 config（例如 `worker.patchFile`）随之失效；修法是改成单条
+    `name: '@monsterlee/dsh-vibe-trading'` 并合并 config。还要看 profile 的 `package.json`：
+    `dsh.profile.bundles` 与 `dependencies` 也必须是 scoped 包名（本机 desktop profile 仍是未 scoped 的
+    `dsh-vibe-trading`，只改 patch 行会让 seat key 对不上、配置表单仍不出现），需要重装或同步改名。
+  - 仍成立（0.2.2-rc.5 起的契约，0.3.0-rc.2 核对）：`ToolDefinition.isConcurrencySafe` 是**谓词**
+    `(args) => boolean`；`agent/turn-stopping` 是 **serial** 事件；`user/message` 里宿主注入的
+    `runtime-context` / `time-context` 只按 `source.kind === 'user'` 过滤；`Session.snapshotEvents()`、
+    `session/event`、`tools/post-execute`、`ctx.agents.turnBoundaryOf`、`sessionProjections.register`、
+    `conversation.chat.turnTail`、`conversation.input.left`、`configForms`、主题 alias 变量都可用
+    （真实会话 + 浏览器核对）。
+  - profile patch 写入（插件页保存 / `config set`）**不保证永远走 volatile 原地提交**：实测可能触发
+    插件 remount（活跃会话工具被 dispose，随后按 intent 自动恢复）。写配置尽量在没有活跃 turn 时做；
     恢复失败时看 `plugin.log` 的 `auto-restore` 行。
-- **第三方命令在 `/` 菜单里没有图标、标题/描述不随语言切换**（DSH ≤ 0.2.2-rc.5 限制，不是插件 bug）：
+- **第三方命令在 `/` 菜单里没有图标、标题/描述不随语言切换**（DSH ≤ 0.3.0-rc.2 限制，不是插件 bug）：
   客户端 `builtinRowFace()` 只对六个首方 `definitionId`（goal/plan/feedback/compact/permission/export）返回
   本地化 title/description/icon，其余 host 行只保留 `description` 原文；`CommandContribution` 虽可带
   `icon`/`label()`/`description()`，但与 host 命令**同名会直接抛错**（`collides with a host command`），

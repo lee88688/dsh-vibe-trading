@@ -5,7 +5,7 @@
 [![CI](https://github.com/lee88688/dsh-vibe-trading/actions/workflows/ci.yml/badge.svg)](https://github.com/lee88688/dsh-vibe-trading/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/@monsterlee/dsh-vibe-trading)](https://www.npmjs.com/package/@monsterlee/dsh-vibe-trading)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![DSH](https://img.shields.io/badge/DSH-%E2%89%A50.2.2--rc.5-4E6DD4)](https://github.com/deepseek-ai/deepseek-harness)
+[![DSH](https://img.shields.io/badge/DSH-%E2%89%A50.3.0--rc.2-4E6DD4)](https://github.com/deepseek-ai/deepseek-harness)
 
 一个 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）插件：把
 [Vibe-Trading](https://github.com/HKUDS/Vibe-Trading) 的金融研究工具、技能和数字纪律放进 DSH 会话。
@@ -13,7 +13,7 @@
 
 npm 包：[`@monsterlee/dsh-vibe-trading`](https://www.npmjs.com/package/@monsterlee/dsh-vibe-trading)；源码在本仓库。
 
-> **状态**：pre-1.0，在 DSH `0.2.2-rc.5` + `vibe-trading-ai` `0.1.19` 的 Windows 11 web profile
+> **状态**：pre-1.0，在 DSH `0.3.0-rc.2` + `vibe-trading-ai` `0.1.19` 的 Windows 11 web profile
 > 实测通过；GitHub Actions 在 Linux 与 Windows 上构建并运行测试。
 > 本项目是独立社区集成，**不是** HKUDS 官方项目。
 >
@@ -38,8 +38,8 @@ npm 包：[`@monsterlee/dsh-vibe-trading`](https://www.npmjs.com/package/@monste
 
 | 组件 | 版本 | 说明 |
 |---|---|---|
-| DSH | `>=0.2.2-rc.5` | 写在 `engines.dsh`；更低版本会在 profile 加载时跳过本 bundle |
-| Node.js | `>=24.9.0` | DSH 自身要求；本仓库在 Node 24.9 上测试 |
+| DSH | `>=0.3.0-rc.2` | 写在 `engines.dsh`；更低版本会在 profile 加载时跳过本 bundle |
+| Node.js | `^24.22.3 \|\| >=26.13.1` | 与 DSH 0.3.0 的 `engines.node` 一致（CI 用 24.22.3） |
 | pnpm | 12.x | 安装依赖、构建 `dist/` |
 | Python | 3.12 | `/vibe-trading init` 用它创建 worker venv |
 | 网络 | PyPI + 数据源 | `init` 安装 `vibe-trading-ai`；行情工具需要数据源访问 |
@@ -80,7 +80,7 @@ git clone https://github.com/lee88688/dsh-vibe-trading.git
 cd dsh-vibe-trading
 pnpm install        # 安装开发依赖，并通过 prepare 构建 dist/
 pnpm hooks:install  # 安装 commit-msg 钩子（提交规范 + Release-Gate）
-pnpm verify         # 可选：类型检查 + 构建 + 207 个测试 + manifest 校验
+pnpm verify         # 可选：类型检查 + 构建 + 236 个测试 + manifest 校验
 ```
 
 在 DSH 里用 `plugin_manager install_bundle target = "<本仓库的绝对路径>"` 安装，或在
@@ -119,7 +119,7 @@ pnpm verify       # 类型检查 + 构建 + 单元测试 + manifest
 pnpm verify:all   # 再加 docs/private/tools/pin/surface/worker/grounding
 ```
 
-当前基线：**207/207** Node 测试、manifest 全部通过、`check_pin.mjs` 0 FAIL。Python 检查
+当前基线：**236/236** Node 测试、manifest 全部通过、`check_pin.mjs` 0 FAIL。Python 检查
 （`check:worker`、`check:grounding`）需要 `uv sync` 和外网，见
 [docs/development.md](docs/development.md) §2。CI 在 Linux 和 Windows 上运行 Node 部分。
 
@@ -133,7 +133,7 @@ pnpm verify:all   # 再加 docs/private/tools/pin/surface/worker/grounding
 | [AGENTS.md](AGENTS.md) | 跨会话交接：规则、环境、代码地图、调试 |
 | [docs/README.md](docs/README.md) | 文档索引与维护约定 |
 | [docs/architecture.md](docs/architecture.md) | 设计事实与组件边界 |
-| [docs/decisions.md](docs/decisions.md) | 已定设计决策（D1–D28） |
+| [docs/decisions.md](docs/decisions.md) | 已定设计决策（D1–D29） |
 | [docs/number-verification.md](docs/number-verification.md) | 数字核实机制与计算工具 |
 | [docs/data-sources.md](docs/data-sources.md) | 行情数据来源、失败原因与用户配置 |
 | [docs/development.md](docs/development.md) | 开发环境、校验、真机验收、真实会话测试、发版 |
@@ -150,7 +150,7 @@ pnpm verify:all   # 再加 docs/private/tools/pin/surface/worker/grounding
   面板，而不是静默接受未核实数字。
 - **数据源不是永远可用。** 部分数据源需要凭据、会限流，或从当前网络不可达。模型应明确说“未取到”，
   不能从记忆补数字。
-- **第三方斜杠命令显示面受限。** DSH 0.2.2-rc.5 不给非宿主命令画图标或本地化标题；`/vibe-trading`
+- **第三方斜杠命令显示面受限。** DSH 0.3.0-rc.2 不给非宿主命令画图标或本地化标题；`/vibe-trading`
   只显示描述和输入提示。
 - **profile 设置的生效时机不同。** `verification.*` 和 worker 超时对下一次工具调用生效；
   `skills.mode` 只影响下一次激活。

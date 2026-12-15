@@ -385,9 +385,12 @@ export function apply(ctx, config = {}) {
     },
   }
 
-  const disposeTool = ctx.tools.register(tool)
-  ctx.on('dispose', () => {
-    disposeTool?.()
+  ctx.tools.register(tool)
+  // Cordis has no `dispose` event (its Events are `internal/*` plus fiber
+  // effects), so cleanup must be an effect disposer. `tools.register` already
+  // ties its registration to this fiber; the live test sessions do not, so
+  // dispose their handles when the driver plugin unloads.
+  ctx.effect(() => () => {
     for (const record of handles.values()) {
       try {
         record.handle.dispose?.()

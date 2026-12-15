@@ -13,7 +13,7 @@ body:
     attributes:
       label: Plugin version
       description: From `/vibe-trading status`, or the `version` field in package.json.
-      placeholder: "0.4.x"
+      placeholder: "0.5.x"
     validations:
       required: true
   - type: input
@@ -21,7 +21,7 @@ body:
     attributes:
       label: DSH version
       description: From `dsh --version`, the DSH desktop About page, or the host logs.
-      placeholder: "0.2.2-rc.5"
+      placeholder: "0.3.0-rc.2"
     validations:
       required: true
   - type: input

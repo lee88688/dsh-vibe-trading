@@ -10,14 +10,20 @@
  * user-visible disclosure message — duplicates the footer data and spends model
  * context on it.
  *
- * The function is only exported from the host's own `@deepseek-ai/dsh-session`
+ * The function is only exported from the host's own Session implementation
  * module instance: its `appendPluginRecord` reaches a module-private
  * `#appendRecord` method, so a separately resolved copy of the package would
  * fail the private-field brand check. We therefore resolve the entry module
  * through the running process (`process.argv[1]`) and import the resolved file,
- * which shares Node's ESM module cache with the host. Every failure degrades to
- * the disclosure-message channel; the gate never depends on this bridge.
+ * which shares Node's ESM module cache with the host.
+ *
+ * The helper moved out of `@deepseek-ai/dsh-session` in the 0.2.3-alpha series:
+ * `@deepseek-ai/dsh-session-store` now owns the concrete Session implementation
+ * and re-exports it, while 0.2.2-rc.5-class hosts only export it from
+ * `dsh-session`. Both specifiers are tried in order; every failure degrades to
+ * the disclosure-message channel, and the gate never depends on this bridge.
  */
+import { realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 
@@ -99,7 +105,86 @@ export function gateRecordOf(event: any): GatePanel | null {
   return panel
 }
 
-type AppendPluginRecord = (session: any, type: string, data: unknown) => number
+type AppendPluginRecord = (session: any, type: string, data: unknown) => number | Promise<number>
+
+/** Probe order: the current home first, then the pre-0.2.3 home. */
+const APPEND_RECORD_SPECIFIERS = [
+  '@deepseek-ai/dsh-session-store',
+  '@deepseek-ai/dsh-session',
+] as const
+
+interface HostModuleLoader {
+  /** `createRequire(hostEntry).resolve` in production. */
+  resolve(specifier: string): string
+  /** A dynamic `import()` in production; tests substitute a fake module graph. */
+  importModule(url: string): Promise<any>
+}
+
+/**
+ * Resolve the host entry to its real path.
+ *
+ * On POSIX a globally installed CLI is a symlink under `bin/`; `createRequire`
+ * would walk `node_modules` from the symlink's directory instead of the host's
+ * own tree, so the nested host packages never resolve (the bridge would then
+ * silently fall back to disclosure text). The host's own hmr watcher resolves
+ * and realpaths its argv the same way.
+ */
+export function realHostEntry(anchor: string): string {
+  try {
+    return realpathSync(anchor)
+  } catch {
+    return anchor
+  }
+}
+
+/**
+ * Resolve the plugin-record helper from the host module graph.
+ *
+ * Exported for the unit tests: the real loader is anchored to
+ * `process.argv[1]`, which a test process cannot reproduce, so the probe order
+ * and the per-package degradation are exercised through this seam. Each
+ * specifier fails on its own — a resolvable-but-broken package must not stop
+ * the next probe (and older hosts only have the second one). A fallback that
+ * succeeds after an earlier probe failed is logged, so a degraded bridge is
+ * visible in `plugin.log` instead of looking like a normal new-host start.
+ */
+export async function resolveAppendPluginRecord(
+  loader: HostModuleLoader,
+  log?: (line: string) => void,
+): Promise<AppendPluginRecord | null> {
+  const note = (line: string) => {
+    try {
+      log?.(line)
+    } catch {
+      /* logging must never break the gate */
+    }
+  }
+  const failures: string[] = []
+  for (const specifier of APPEND_RECORD_SPECIFIERS) {
+    let resolved: string
+    try {
+      resolved = loader.resolve(specifier)
+    } catch (error: any) {
+      failures.push(`${specifier} not resolvable (${error?.message ?? error})`)
+      continue
+    }
+    let append: unknown
+    try {
+      const hostModule: any = await loader.importModule(pathToFileURL(resolved).href)
+      append = hostModule?.appendPluginRecord
+    } catch (error: any) {
+      failures.push(`${specifier} not importable (${error?.message ?? error})`)
+      continue
+    }
+    if (typeof append === 'function') {
+      if (failures.length > 0) note(`gate record bridge: using ${specifier} after ${failures.join('; ')}`)
+      return append as AppendPluginRecord
+    }
+    failures.push(`${specifier} has no appendPluginRecord export`)
+  }
+  note(`gate record bridge unavailable: ${failures.join('; ')}`)
+  return null
+}
 
 let loader: Promise<AppendPluginRecord | null> | null = null
 
@@ -108,14 +193,26 @@ function loadAppendPluginRecord(log?: (line: string) => void): Promise<AppendPlu
     loader = (async () => {
       try {
         const anchor = process.argv[1]
-        if (!anchor) return null
-        const hostRequire = createRequire(anchor)
-        const resolved = hostRequire.resolve('@deepseek-ai/dsh-session')
-        const hostModule: any = await import(pathToFileURL(resolved).href)
-        const append = hostModule?.appendPluginRecord
-        return typeof append === 'function' ? append : null
+        if (!anchor) {
+          log?.('gate record bridge unavailable: no host entry module (process.argv[1])')
+          return null
+        }
+        const hostRequire = createRequire(realHostEntry(anchor))
+        return await resolveAppendPluginRecord(
+          {
+            resolve: (specifier) => hostRequire.resolve(specifier),
+            importModule: (url) => import(url),
+          },
+          log,
+        )
       } catch (error: any) {
-        log?.(`gate record bridge unavailable: ${error?.message ?? error}`)
+        // Never let the bridge reject: `wireAnswerGate` treats a throw from the
+        // record step as "skip the gate", which would drop the disclosure too.
+        try {
+          log?.(`gate record bridge unavailable: ${error?.message ?? error}`)
+        } catch {
+          /* logging must never break the gate */
+        }
         return null
       }
     })()
@@ -125,19 +222,30 @@ function loadAppendPluginRecord(log?: (line: string) => void): Promise<AppendPlu
 
 /**
  * Append the panel record to the live session. Returns false when the host
- * bridge is unavailable, in which case the caller must keep the detailed
- * disclosure text as the data source.
+ * bridge is unavailable or the append fails, in which case the caller must
+ * keep the detailed disclosure text as the data source.
+ *
+ * `loadBridge` is injectable for tests; production uses the cached host probe.
  */
 export async function appendGateRecord(
   session: any,
   panel: GatePanel,
   log?: (line: string) => void,
+  loadBridge: () => Promise<AppendPluginRecord | null> = () => loadAppendPluginRecord(log),
 ): Promise<boolean> {
   if (!session) return false
-  const append = await loadAppendPluginRecord(log)
+  let append: AppendPluginRecord | null
+  try {
+    append = await loadBridge()
+  } catch (error: any) {
+    log?.(`gate record bridge unavailable: ${error?.message ?? error}`)
+    return false
+  }
   if (!append) return false
   try {
-    append(session, GATE_RECORD_TYPE, panel)
+    // The 0.3.0 host returns synchronously; awaiting also covers a future
+    // async implementation instead of leaving a rejection unhandled.
+    await append(session, GATE_RECORD_TYPE, panel)
     return true
   } catch (error: any) {
     log?.(`gate record append failed: ${error?.message ?? error}`)

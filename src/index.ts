@@ -250,7 +250,8 @@ export function wireAnswerGate(agent: any, grounding: any, sessionState: any, lo
   const state: { draft: string | null; disclosed: boolean } = { draft: null, disclosed: false }
   const finish = (next?: () => any) => (typeof next === 'function' ? next() : undefined)
   // Injectable only for tests: the real bridge resolves the host's own
-  // `@deepseek-ai/dsh-session` instance, which a unit test cannot provide.
+  // `@deepseek-ai/dsh-session-store` / `dsh-session` instance, which a unit
+  // test cannot provide.
   const appendRecord: typeof appendGateRecord =
     typeof sessionState?.appendRecord === 'function' ? sessionState.appendRecord : appendGateRecord
   const listen = (event: string, listener: (...args: any[]) => any) => {
@@ -310,7 +311,7 @@ export function wireAnswerGate(agent: any, grounding: any, sessionState: any, lo
   }
 
   try {
-    // `agent/turn-stopping` is a *serial* event in DSH 0.2.2-rc.5: the host awaits
+    // `agent/turn-stopping` is a *serial* event in DSH (verified on 0.3.0-rc.2): the host awaits
     // this listener, passes no `next`, and "keep the turn open" is expressed by
     // steering. `finish` still calls a `next` when an older host provides one, so
     // the gate keeps working on both shapes.

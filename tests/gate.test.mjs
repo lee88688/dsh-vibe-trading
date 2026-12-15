@@ -183,7 +183,7 @@ test('only the user-authored message seeds the identity gate', async () => {
     },
   }
   wireAnswerGate(agent, grounding, { disposers: [] }, () => {})
-  // DSH 0.2.2-rc.5 injects host context as user-role records carrying a
+  // DSH injects host context as user-role records carrying a
   // non-user source; those must not become the gate's `user_message`.
   emit(
     'session/event',
