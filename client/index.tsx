@@ -34,7 +34,7 @@
 
 import React from 'react'
 
-import { CONFIG_ENTRY_ID, PLUGIN_ID, PROJECTION_KEY } from './constants'
+import { CONFIG_ENTRY_ID, CONFIG_ROW_SLOT_KEY, PLUGIN_ID, PROJECTION_KEY } from './constants'
 import { registerBacktest } from './backtest/register'
 
 const h = React.createElement
@@ -168,6 +168,11 @@ const STATUS_CSS = `
   .dvt-gate__value {
     font-weight: 600;
     white-space: nowrap;
+    /* A non-figure "value" (e.g. an upstream unsourced-symbol detail) can be a
+       long sentence; keep the fixed first column from spilling into the context
+       cell and let the full text live in the cell title. */
+    overflow: hidden;
+    text-overflow: ellipsis;
     font-variant-numeric: tabular-nums;
   }
   .dvt-gate__context {
@@ -426,7 +431,7 @@ function GateTable(props) {
           h(
             'tr',
             { key: `d${index}` },
-            h('td', { className: 'dvt-gate__value' }, String(detail.value)),
+            h('td', { className: 'dvt-gate__value', title: String(detail.value) }, String(detail.value)),
             h('td', { className: 'dvt-gate__context' }, detail.context || '（无上下文）'),
             h('td', { className: 'dvt-gate__reason', title: String(detail.reason || 'unverified') }, reasonLabel(detail.reason)),
           ),
@@ -557,7 +562,11 @@ function createSettingsPage(configForms) {
   const form = configForms.get(CONFIG_ENTRY_ID)
   const readPath = (value, path) =>
     path.reduce((node, key) => (node && typeof node === 'object' ? node[key] : undefined), value)
-  return function VibeTradingSettingsPage() {
+  /** Row summary view: no hooks, so switching views cannot break hook order. */
+  function VibeTradingSummary() {
+    return h('span', null, '数字核实门禁、技能与 worker 设置（保存到当前 profile）')
+  }
+  function VibeTradingSettingsForm() {
     const [snapshot, setSnapshot] = React.useState(() => form.getSnapshot())
     const [pending, setPending] = React.useState(null)
     const [tone, setTone] = React.useState<string | null>(null)
@@ -767,6 +776,13 @@ function createSettingsPage(configForms) {
       ),
     )
   }
+  return function VibeTradingSettingsPage(props: any) {
+    // The row page renders this seat twice (summary, then page) with the same
+    // registered component; hooks live in the form child so moving between the
+    // two views never changes one instance's hook order.
+    if (props && props.view === 'summary') return h(VibeTradingSummary)
+    return h(VibeTradingSettingsForm)
+  }
 }
 
 export const inject = ['slots']
@@ -789,17 +805,55 @@ export function apply(ctx: any): void {
     )
     // Profile settings page on the plugin detail page. Optional by design:
     // deployments without the settings service keep the chip and the panel.
+    //
+    // DSH 0.3.0 keys the two config seats differently than 0.2.x did:
+    // `plugins.bundle.config` is keyed by the bundle package name (entryKey =
+    // pkg.name) and the row page renders `plugins.row.config` keyed by
+    // `<bundle name>#<row id>`. Registering only the Loader row id — the 0.2.x
+    // key — leaves both sections empty (the form silently never renders), so
+    // both seats get the same page. The page itself still reads and writes the
+    // `dsh-vibe-trading` settings namespace in either seat.
     ctx.inject(['configForms'], (child) => {
       child.effect(
         () =>
-          child.configForms.whileServed([CONFIG_ENTRY_ID], () =>
-            child.slots.inject('plugins.bundle.config', () =>
-              child.slots.register(
-                { name: 'plugins.bundle.config', key: CONFIG_ENTRY_ID },
-                createSettingsPage(child.configForms),
-              ),
-            ),
-          ),
+          child.configForms.whileServed([CONFIG_ENTRY_ID], () => {
+            // Build the page only while this entry's document is served: an
+            // unserved namespace must not read the form at all.
+            const page = createSettingsPage(child.configForms)
+            const disposers: Array<() => void> = []
+            try {
+              disposers.push(
+                child.slots.inject('plugins.bundle.config', () =>
+                  child.slots.register({ name: 'plugins.bundle.config', key: PLUGIN_ID }, page),
+                ),
+              )
+              disposers.push(
+                child.slots.inject('plugins.row.config', () =>
+                  child.slots.register({ name: 'plugins.row.config', key: CONFIG_ROW_SLOT_KEY }, page),
+                ),
+              )
+            } catch (error) {
+              // A rejected seat must not leak the one that already registered;
+              // the served callback may run again for the next document.
+              for (const dispose of disposers) {
+                try {
+                  dispose?.()
+                } catch {
+                  /* keep unwinding */
+                }
+              }
+              throw error
+            }
+            return () => {
+              for (const dispose of disposers) {
+                try {
+                  dispose?.()
+                } catch {
+                  /* keep disposing the rest */
+                }
+              }
+            }
+          }),
         'dsh-vibe-trading: profile settings page',
       )
     })

@@ -7,6 +7,8 @@
 export const PLUGIN_ID = '@monsterlee/dsh-vibe-trading'
 export const PROJECTION_KEY = 'vibeTrading'
 export const CONFIG_ENTRY_ID = 'dsh-vibe-trading'
+/** Row-page config seat key: `<bundle name>#<Loader row id>` (DSH 0.3.0+). */
+export const CONFIG_ROW_SLOT_KEY = `${PLUGIN_ID}#${CONFIG_ENTRY_ID}`
 
 /** Right-Sidebar tab type id + kind; the id is also the body/title slot key. */
 export const TAB_ID = '@monsterlee/dsh-vibe-trading/backtest'

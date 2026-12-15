@@ -23,6 +23,7 @@ const PLUGIN_ID = '@monsterlee/dsh-vibe-trading'
 const CHIP_SLOT = 'conversation.input.left'
 const GATE_SLOT = 'conversation.chat.turnTail'
 const CONFIG_SLOT = 'plugins.bundle.config'
+const CONFIG_ROW_SLOT = 'plugins.row.config'
 const TAB_SLOT = 'sidebar.right.pane.tab'
 const TAB_TITLE_SLOT = 'sidebar.right.pane.tab.title'
 const STYLE_ID = 'dsh-vibe-trading/status.css'
@@ -32,6 +33,8 @@ const CONFIG_ENTRY_ID = 'dsh-vibe-trading'
 const TAB_ID = '@monsterlee/dsh-vibe-trading/backtest'
 const TAB_KIND = 'vibe-trading-backtest'
 const RESOURCE = 'dsh-resource://vibe-trading-backtest/run/'
+/** DSH 0.3.0 keys the row-page config seat by `<bundle name>#<row id>`. */
+const CONFIG_ROW_KEY = `${PLUGIN_ID}#${CONFIG_ENTRY_ID}`
 
 /** The smallest DOM the plugin needs: <style> hosts and their idempotency lookup. */
 function fakeDocument() {
@@ -76,21 +79,27 @@ function fakeConfigForms({ status = 'ready', writable = true, value = {} } = {})
     form,
     service: {
       served: true,
+      /** Set by `whileServed`: the callback the host re-invokes on re-serve. */
+      register: undefined,
+      /** Set by `whileServed`; calling it models the document going away. */
+      cleanup: undefined,
       get(entryId) {
         assert.equal(entryId, CONFIG_ENTRY_ID)
         return form
       },
       whileServed(namespaces, register) {
         assert.deepEqual([...namespaces], [CONFIG_ENTRY_ID])
-        return register(new Set([CONFIG_ENTRY_ID]))
+        this.register = register
+        this.cleanup = register(new Set([CONFIG_ENTRY_ID]))
+        return this.cleanup
       },
     },
   }
 }
 
 /** Execute client.js the way the host bundle loader does, but inside this process. */
-function loadClient({ withDocument = true, configForms = undefined } = {}) {
-  const document = withDocument ? fakeDocument() : undefined
+function loadClient({ withDocument = true, configForms = undefined, document: providedDocument = undefined } = {}) {
+  const document = providedDocument ?? (withDocument ? fakeDocument() : undefined)
   let registration
   const context = vm.createContext({
     console,
@@ -106,8 +115,12 @@ function loadClient({ withDocument = true, configForms = undefined } = {}) {
       },
     },
   })
-  vm.runInContext(source, context, { filename: 'client.js' })
-  assert.equal(registration.id, '@monsterlee/dsh-vibe-trading')
+  const execute = () => {
+    vm.runInContext(source, context, { filename: 'client.js' })
+    assert.equal(registration.id, PLUGIN_ID)
+    return registration
+  }
+  execute()
 
   const react = {
     createElement: (type, props, ...children) => {
@@ -130,30 +143,48 @@ function loadClient({ withDocument = true, configForms = undefined } = {}) {
     ['react', react],
     ['react/jsx-runtime', jsxRuntime],
   ])
-  const plugin = registration.factory((specifier) => {
-    const found = modules.get(specifier)
-    assert.ok(found, `unexpected require("${specifier}") in the built client bundle`)
-    return found
-  })
+  const instantiate = (definition) =>
+    definition.factory((specifier) => {
+      const found = modules.get(specifier)
+      assert.ok(found, `unexpected require("${specifier}") in the built client bundle`)
+      return found
+    })
+  const plugin = instantiate(registration)
 
   const registered = new Map()
+  /** Real host registrations are keyed by slot + key (or id); catch duplicates. */
+  const keyed = new Map()
   const entries = []
   const tabs = []
   const opened = []
   const slots = {
     inject(name, factory) {
-      factory()
-      return () => {}
+      // The host invokes the factory once the slot is declared and keeps its
+      // return value as the per-registration disposer (renderer `inject`).
+      const disposeRegistered = factory()
+      return () => {
+        if (typeof disposeRegistered === 'function') disposeRegistered()
+      }
     },
     register(meta, component) {
+      const slotKey = `${meta.name}\u0000${meta.key ?? meta.id ?? ''}`
+      if (keyed.has(slotKey)) {
+        throw new Error(`duplicate slot registration: ${meta.name} (${meta.key ?? meta.id ?? 'no key'})`)
+      }
       const entry = { meta, component }
+      keyed.set(slotKey, entry)
       entries.push(entry)
       // Slot names repeat (gate footer + backtest links share turnTail); keep the
       // first under the plain name and every duplicate under `name::identity`.
       const identity = meta.id ?? meta.key
       const key = registered.has(meta.name) ? `${meta.name}::${identity}` : meta.name
       registered.set(key, entry)
-      return () => {}
+      return () => {
+        keyed.delete(slotKey)
+        const index = entries.indexOf(entry)
+        if (index !== -1) entries.splice(index, 1)
+        if (registered.get(key) === entry) registered.delete(key)
+      }
     },
   }
   const applyContext = (extra = {}) => {
@@ -201,7 +232,22 @@ function loadClient({ withDocument = true, configForms = undefined } = {}) {
     }
     return ctx
   }
-  return { plugin, document, registered, entries, tabs, opened, slots, applyContext, configForms }
+  return {
+    plugin,
+    document,
+    registered,
+    keyed,
+    entries,
+    tabs,
+    opened,
+    slots,
+    applyContext,
+    configForms,
+    context,
+    execute,
+    instantiate,
+    react,
+  }
 }
 
 /** Load and apply the client half, returning everything a test may inspect. */
@@ -230,18 +276,22 @@ test('client half registers the composer chip and the per-turn gate footer', () 
 })
 
 test('chip stylesheet is injected once and refreshed in place on re-apply', () => {
-  const { plugin, document, applyContext } = loadClient()
-  plugin.apply(applyContext())
-  const first = styleById(document, STYLE_ID)
-  plugin.apply(applyContext())
+  const sharedDocument = fakeDocument()
+  const firstHarness = loadClient({ document: sharedDocument })
+  firstHarness.plugin.apply(firstHarness.applyContext())
+  const first = styleById(sharedDocument, STYLE_ID)
+  // A reload drops the old registration before applying the new module, so
+  // re-apply is modelled with a second harness over the same document.
+  const secondHarness = loadClient({ document: sharedDocument })
+  secondHarness.plugin.apply(secondHarness.applyContext())
 
-  assert.equal(document.styles.length, 3, 'chip sheet + settings sheet + chart sheet, each once')
-  assert.equal(styleById(document, STYLE_ID), first)
+  assert.equal(sharedDocument.styles.length, 3, 'chip sheet + settings sheet + chart sheet, each once')
+  assert.equal(styleById(sharedDocument, STYLE_ID), first)
   assert.equal(first.tagName, 'style')
   assert.equal(first.dataset.plugin, PLUGIN_ID)
   assert.equal(first.dataset.pluginCss, STYLE_ID)
-  assert.ok(styleById(document, SETTINGS_STYLE_ID), 'the settings page ships its own sheet')
-  assert.ok(styleById(document, BACKTEST_STYLE_ID), 'the backtest tab ships its own sheet')
+  assert.ok(styleById(sharedDocument, SETTINGS_STYLE_ID), 'the settings page ships its own sheet')
+  assert.ok(styleById(sharedDocument, BACKTEST_STYLE_ID), 'the backtest tab ships its own sheet')
 })
 
 test('phone-width rule hides the label and keeps the glyph state visible', () => {
@@ -356,6 +406,27 @@ test('gate footer lays the unverified figures out as a table', () => {
   assert.equal(reason.props.title, 'numeric_claim_unavailable')
 })
 
+test('a long unverified value keeps the full text in the cell title', () => {
+  const harness = mount()
+  const Gate = harness.registered.get(GATE_SLOT).component
+  const value = '贵州茅台（600519.SH）腾讯行情，人民币，最近一个交易日'
+  const tree = Gate({
+    turn: { turn: 6 },
+    seq: 9,
+    openFile() {},
+    useProjection: () => ({
+      requested: 'on',
+      gate: { '6': { unverified: 1, details: [{ value, context: '上下文', reason: 'unsourced_symbol_figures' }] } },
+    }),
+  })
+  const cell = findNode(tree, (node) => node.props?.className === 'dvt-gate__value')
+  assert.ok(cell, 'the value column renders')
+  assert.equal(cell.children[0], value)
+  assert.equal(cell.props.title, value, 'the full text stays available on hover')
+  const css = styleById(harness.document, STYLE_ID).textContent
+  assert.match(css, /\.dvt-gate__value \{[^}]*text-overflow: ellipsis/)
+})
+
 test('narrow panels keep one row per figure and scroll horizontally', () => {
   const css = styleById(mount().document, STYLE_ID).textContent
   assert.match(css, /table-layout:\s*fixed/)
@@ -366,7 +437,7 @@ test('narrow panels keep one row per figure and scroll horizontally', () => {
   assert.match(css, /min-width:\s*100%/)
   assert.match(css, /white-space:\s*nowrap/)
   // One-row layout: the cells must never be turned into stacked blocks.
-  assert.doesNotMatch(css, /td\.dvt-gate__context \{\s*display:\s*block/)
+  assert.doesNotMatch(css, /\.dvt-gate__context\s*\{[^}]*display:\s*(?:block|inline-block)/)
 })
 
 test('gate footer stays absent for turns without a gate outcome', () => {
@@ -502,8 +573,13 @@ function renderSettingsPage(configForms) {
   plugin.apply(applyContext(configForms))
   const entry = registered.get(CONFIG_SLOT)
   assert.ok(entry, 'the bundle config page is registered once the namespace is served')
-  assert.equal(entry.meta.key, CONFIG_ENTRY_ID)
-  return entry.component({})
+  // DSH 0.3.0 keys the bundle seat by the bundle package name and the row seat
+  // by `<bundle name>#<row id>`; the 0.2.x row-id key no longer renders.
+  assert.equal(entry.meta.key, PLUGIN_ID)
+  const rowEntry = registered.get(CONFIG_ROW_SLOT)
+  assert.ok(rowEntry, 'the row config page is registered for the row seat')
+  assert.equal(rowEntry.meta.key, CONFIG_ROW_KEY)
+  return entry.component({ view: 'page' })
 }
 
 test('the settings page registers only while the host serves this row', () => {
@@ -519,6 +595,110 @@ test('the settings page registers only while the host serves this row', () => {
   const { plugin, registered, applyContext } = loadClient({ configForms: offline })
   plugin.apply(applyContext(offline))
   assert.equal(registered.has(CONFIG_SLOT), false)
+  assert.equal(registered.has(CONFIG_ROW_SLOT), false)
+})
+
+test('both plugin-page config seats use the 0.3.0 keys', () => {
+  const configForms = fakeConfigForms({ value: {} })
+  const { plugin, registered, slots, applyContext } = loadClient({ configForms })
+  const injected = []
+  const originalInject = slots.inject
+  slots.inject = (name, factory) => {
+    injected.push(name)
+    return originalInject(name, factory)
+  }
+  plugin.apply(applyContext(configForms))
+  assert.ok(injected.includes(CONFIG_SLOT), 'bundle config seat is waited for')
+  assert.ok(injected.includes(CONFIG_ROW_SLOT), 'row config seat is waited for')
+  assert.equal(registered.get(CONFIG_SLOT).meta.key, PLUGIN_ID)
+  assert.equal(registered.get(CONFIG_ROW_SLOT).meta.key, CONFIG_ROW_KEY)
+})
+
+test('the plugin registers exactly the two 0.3.0 config seats and no old-key seat', () => {
+  const configForms = fakeConfigForms({ value: {} })
+  const harness = loadClient({ configForms })
+  harness.plugin.apply(harness.applyContext(configForms))
+  const seats = [...harness.keyed.keys()].filter(
+    (key) => key.startsWith(CONFIG_SLOT) || key.startsWith(CONFIG_ROW_SLOT),
+  )
+  assert.deepEqual(
+    seats.sort(),
+    [`${CONFIG_SLOT}\u0000${PLUGIN_ID}`, `${CONFIG_ROW_SLOT}\u0000${CONFIG_ROW_KEY}`].sort(),
+  )
+  assert.equal(seats.some((key) => key.endsWith(`\u0000${CONFIG_ENTRY_ID}`)), false)
+})
+
+test('re-executing client.js in the same realm (HMR/reload) does not throw', () => {
+  const harness = loadClient()
+  // The host runs the file as a classic script and swaps in a new revision on
+  // HMR; a top-level const would leave a lexical binding behind and make the
+  // second run throw SyntaxError.
+  assert.equal(vm.runInContext('typeof PLUGIN_ID', harness.context), 'undefined')
+  const second = harness.execute()
+  const plugin = harness.instantiate(second)
+  assert.doesNotThrow(() => plugin.apply(harness.applyContext()))
+  assert.ok(harness.registered.get(CHIP_SLOT), 'the chip registers again after reload')
+  assert.ok(harness.registered.get(GATE_SLOT), 'the gate footer registers again after reload')
+})
+
+test('the settings page unregisters both seats when the document goes away', () => {
+  const configForms = fakeConfigForms({ value: {} })
+  const harness = loadClient({ configForms })
+  harness.plugin.apply(harness.applyContext(configForms))
+  assert.ok(harness.registered.get(CONFIG_SLOT), 'bundle seat registered while served')
+  assert.ok(harness.registered.get(CONFIG_ROW_SLOT), 'row seat registered while served')
+  assert.equal(typeof configForms.service.cleanup, 'function')
+  configForms.service.cleanup()
+  assert.equal(harness.registered.has(CONFIG_SLOT), false)
+  assert.equal(harness.registered.has(CONFIG_ROW_SLOT), false)
+})
+
+test('the settings page registers again when the document is served again', () => {
+  const configForms = fakeConfigForms({ value: {} })
+  const harness = loadClient({ configForms })
+  harness.plugin.apply(harness.applyContext(configForms))
+  configForms.service.cleanup()
+  assert.equal(harness.registered.has(CONFIG_SLOT), false)
+  const cleanup = configForms.service.register(new Set([CONFIG_ENTRY_ID]))
+  assert.equal(harness.registered.get(CONFIG_SLOT).meta.key, PLUGIN_ID)
+  assert.equal(harness.registered.get(CONFIG_ROW_SLOT).meta.key, CONFIG_ROW_KEY)
+  cleanup()
+  assert.equal(harness.registered.has(CONFIG_SLOT), false)
+})
+
+test('a failing second config seat rolls back the first registration', () => {
+  const configForms = fakeConfigForms({ value: {} })
+  const harness = loadClient({ configForms })
+  const originalInject = harness.slots.inject
+  harness.slots.inject = (name, factory) => {
+    if (name === CONFIG_ROW_SLOT) throw new Error('row seat unavailable')
+    return originalInject(name, factory)
+  }
+  assert.throws(() => harness.plugin.apply(harness.applyContext(configForms)), /row seat unavailable/)
+  assert.equal(harness.registered.has(CONFIG_SLOT), false, 'bundle seat disposed after the row failure')
+  assert.equal(harness.registered.has(CONFIG_ROW_SLOT), false)
+})
+
+test('the settings page answers the row summary view with one line, not a form', () => {
+  const configForms = fakeConfigForms({ value: {} })
+  const harness = loadClient({ configForms })
+  harness.plugin.apply(harness.applyContext(configForms))
+  const page = harness.registered.get(CONFIG_ROW_SLOT).component
+  const summary = page({ view: 'summary' })
+  assert.equal(summary.type, 'span')
+  assert.match(textOf(summary), /数字核实门禁/)
+  assert.equal(findNode(summary, (node) => node.type === 'input'), null)
+})
+
+test('the row config seat renders the full form for the page view', () => {
+  const configForms = fakeConfigForms({ value: { verification: { enabled: true } } })
+  const harness = loadClient({ configForms })
+  harness.plugin.apply(harness.applyContext(configForms))
+  const page = harness.registered.get(CONFIG_ROW_SLOT).component
+  const tree = page({ view: 'page', form: configForms.form })
+  assert.equal(tree.props.className, 'dvt-config')
+  assert.ok(findNode(tree, (node) => node.type === 'input' && node.props.type === 'checkbox'))
+  assert.match(textOf(tree), /数字核实门禁/)
 })
 
 test('the settings page renders the gate, skills and worker controls', () => {

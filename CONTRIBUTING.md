@@ -18,15 +18,15 @@ By contributing, you agree that your contributions are licensed under the reposi
 
 ## Setup
 
-Prerequisites: **Node.js ≥ 24.9**, **pnpm 12.x**, **Python 3.12** (for the Python checks), and a DSH
-`>=0.2.2-rc.5` installation if you want to test activation in a real session.
+Prerequisites: **Node.js `^24.22.3` or `>=26.13.1`** (DSH 0.3.0's own range), **pnpm 12.x**, **Python 3.12**
+(for the Python checks), and a DSH `>=0.3.0-rc.2` installation if you want to test activation in a real session.
 
 ```bash
 git clone https://github.com/lee88688/dsh-vibe-trading.git
 cd dsh-vibe-trading
 pnpm install        # "prepare" builds dist/
 pnpm hooks:install  # commit-msg hook: conventional commits + release gate
-pnpm verify         # typecheck + build + 207 tests + manifest
+pnpm verify         # typecheck + build + 303 tests + manifest
 ```
 
 `dist/` is git-ignored. Maintainers publish the package as `@monsterlee/dsh-vibe-trading`; do not run
@@ -77,7 +77,8 @@ Run the relevant subset before opening a pull request:
 |---|---|
 | `pnpm typecheck` | TypeScript strict typecheck |
 | `pnpm build` | Emit `dist/` |
-| `node tests/run-all.mjs` | 207 Node unit tests |
+| `node tests/run-all.mjs` | 303 Node unit tests |
+| `pnpm check:tests` | doc test counts match the suite (re-runs the tests) |
 | `node scripts/validate/check_manifest.mjs` | package/patch/locale/toolset consistency |
 | `pnpm check:docs` | relative Markdown links |
 | `pnpm check:private` | personal content and machine-specific paths |

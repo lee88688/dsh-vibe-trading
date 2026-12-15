@@ -171,9 +171,9 @@ test('matchRiskyPaths understands ** globs and exact files', () => {
 })
 
 test('detectPackageFieldChanges only matches engines.dsh edits', () => {
-  const diff = ['-    "dsh": ">=0.2.2-rc.5",', '+    "dsh": ">=0.2.2-rc.6",', '   "node": ">=24.9.0"'].join('\n')
+  const diff = ['-    "dsh": ">=0.3.0-rc.2",', '+    "dsh": ">=0.3.0-rc.3",', '   "node": ">=24.22.3"'].join('\n')
   assert.deepEqual(detectPackageFieldChanges(diff), ['engines.dsh'])
-  assert.deepEqual(detectPackageFieldChanges('+    "node": ">=24.9.0",'), [])
+  assert.deepEqual(detectPackageFieldChanges('+    "node": ">=24.22.3",'), [])
 })
 
 test('bumpVersion and compareVersions are semver-correct', () => {

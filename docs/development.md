@@ -6,7 +6,8 @@
 
 ## 1. 本地环境
 
-- **Node / TypeScript**：Node 24.9+ + pnpm 12；`pnpm install` 会通过 `prepare` 构建 `dist/`
+- **Node / TypeScript**：Node `^24.22.3 || >=26.13.1`（与 DSH 0.3.0 的 `engines.node` 一致；CI 用 24.22.3）+ pnpm 12；
+  `pnpm install` 会通过 `prepare` 构建 `dist/`
   （`dist/` 仍 git-ignored），之后 `pnpm typecheck` / `pnpm build` 可重复执行
   （TypeScript 7.0.2，宿主半 `strict` + `noImplicitAny`）。
 - **客户端半（浏览器的 `client/` 源码）**：`pnpm build` 会同时跑 `build:client`（esbuild，产物
@@ -33,7 +34,8 @@
 ```bash
 pnpm typecheck
 pnpm build
-node tests/run-all.mjs                    # 274/274
+node tests/run-all.mjs                    # 303/303
+pnpm check:tests                          # 文档里的测试数与 tests/run-all.mjs 一致（会重跑测试）
 node scripts/validate/check_manifest.mjs  # all pass
 node scripts/validate/check_pin.mjs       # PINNED_VERSION 与 _vendor tag/pyproject/uv.lock/venv 一致
 pnpm release:plan                         # 预览自动发版的下一个版本（不发版）
@@ -49,7 +51,7 @@ pnpm check:tools                          # 校验对照表未过期（toolsets.
 node scripts/dev/command-smoke.mjs        # 命令冒烟（不写 profile）
 ```
 
-`pnpm verify` = typecheck + build + tests + manifest；`pnpm verify:all` 再加 docs/private/tools/pin/worker/grounding/surface。
+`pnpm verify` = typecheck + build + tests + test-count 校验 + manifest；`pnpm verify:all` 再加 docs/private/tools/pin/worker/grounding/surface。
 `pnpm check:*` 通过 `scripts/validate/py.mjs` 选 Python；指定解释器：
 `VIBE_TRADING_PYTHON=/path/to/python pnpm check:grounding`。
 
@@ -163,8 +165,8 @@ composer 状态芯片（窄屏 ≤560px 只留图标）、门禁 `turnTail` 面�
   跑 parity/capture/全套校验）。
 - 插件版本：**由发布流水线写回 `package.json` 的 `version`**，不要手改。README/AGENTS/docs 不写死版本
   （安装命令用 `@latest` 或 `@<version>` 示例）；`pnpm build` 后再 reload（无活跃 turn 时）。
-- **DSH 宿主兼容**：`package.json` 的 `engines.dsh`（当前 `>=0.2.2-rc.5`）由 DSH app-boot 在 profile 加载时判定
-  （`semver.satisfies(..., { includePrerelease: true })`，单一下限即可，见 decisions D24）；不满足时该 bundle 被
+- **DSH 宿主兼容**：`package.json` 的 `engines.dsh`（当前 `>=0.3.0-rc.2`）由 DSH app-boot 在 profile 加载时判定
+  （`semver.satisfies(..., { includePrerelease: true })`，单一下限即可，D24 语义；当前下限见 D35）；不满足时该 bundle 被
   跳过（`skippedBundles`）。升级 DSH 后先按 §4 做真实会话 smoke，然后把下限抬到新的优化基线（抬高 = 旧 profile 里
   该 bundle 被跳过，Desktop 等旧宿主需先升级）；`check_manifest.mjs` 会校验字段形态。
 - reload/升级会 dispose 活跃会话工具；0.2.7 起带 `/vibe-trading on` 历史的会话自动恢复，进行中的 turn 仍可能被打断。
@@ -172,7 +174,7 @@ composer 状态芯片（窄屏 ≤560px 只留图标）、门禁 `turnTail` 面�
 
 **自动发版（2026-11-25 起）**：
 
-1. push main。CI 在 Linux/Windows 上跑 typecheck、build、207 个测试、manifest、docs/private/tools/pin、
+1. push main。CI 在 Linux/Windows 上跑 typecheck、build、303 个测试、manifest、docs/private/tools/pin、
    `release-plan` CLI 冒烟；PR 还会严格检查提交信息。
 2. CI 成功后 `.github/workflows/release.yml` 接手（`workflow_run`，需要仓库变量 `AUTO_RELEASE=true`）：
    - `scripts/dev/release-plan.mjs` 按 `vX.Y.Z..HEAD` 的 conventional commits 算版本：`feat`→minor、
@@ -230,7 +232,7 @@ classic token 已移除。需要 token 时：
 7. 配置好 Trusted Publishing 后**撤销该 token、删除 `NPM_TOKEN` secret**。npm 计划从 **2027-01** 起移除
    bypass-2FA token 的直接发布能力，长期方案应是 Trusted Publishing。
 
-**CI**：`.github/workflows/ci.yml` 在 Linux/Windows 上跑 typecheck、build、207 个测试、manifest、docs/private/
+**CI**：`.github/workflows/ci.yml` 在 Linux/Windows 上跑 typecheck、build、303 个测试、manifest、docs/private/
 tools/pin、`release-plan` CLI 冒烟；PR 另外严格检查提交信息（`check-commit.mjs range --strict`）。不跑需要
 `uv sync` 或外网的 Python 检查；CI 的 `check_pin` 对缺失的 `_vendor`/运行时 venv 只报 WARN。
 [`.github/workflows/publish.yml`](../.github/workflows/publish.yml) 在 `v*` tag（以及 tag ref 的 `workflow_dispatch`）

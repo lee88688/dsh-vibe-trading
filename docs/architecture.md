@@ -463,11 +463,15 @@ tests/*.test.mjs         # node:test，import dist/
 - **`off` 只在会话开始对话前可用**：已产生工具调用的会话不允许撤销（历史里的调用会变成 `unknown tool`，且作废前缀缓存）。
 - **热重载/升级会 dispose 活跃会话的会话级工具**：尽量在 turn 之间更新；进行中的 turn 可能被打断。
 - **DSH 不能改写已提交的 assistant 消息**：门禁不通过时只能纠正/披露，不能遮蔽正文（展示层见 [`number-verification.md`](number-verification.md)）。
-- **第三方命令显示面受限**（DSH ≤ 0.2.2-rc.5）：`/vibe-trading` 在 `/` 菜单没有图标、标题/描述不随语言切换，且只在裸 token 时执行。
-- **宿主版本适配**（2026-11-19 核对 0.2.2-rc.5）：`isConcurrencySafe` 必须是谓词；`user/message` 里宿主注入的
-  `runtime-context`/`time-context` 不能当作用户输入；被拒绝的 `off` 不算关闭意图（详见 [`decisions.md`](decisions.md) D23）。
-- **宿主版本下限**：`package.json` 的 `engines.dsh = ">=0.2.2-rc.5"` 由 DSH 在 profile 加载时判定（`includePrerelease`，
-  单一下限，不需要随宿主升级调整）；不满足时本 bundle 被跳过而不是半载入（D24）。
+- **第三方命令显示面受限**（DSH ≤ 0.3.0-rc.2）：`/vibe-trading` 在 `/` 菜单没有图标、标题/描述不随语言切换，且只在裸 token 时执行。
+- **宿主版本适配**（2026-12-14 核对 0.3.0-rc.2，详见 [`decisions.md`](decisions.md) D35）：`appendPluginRecord` 已从
+  `@deepseek-ai/dsh-session` 迁到 `@deepseek-ai/dsh-session-store`（0.2.3-alpha 系列迁移，0.3.0-rc.2 的旧包不再导出）；
+  插件页配置 seat 改为 bundle 页按 bundle 包名、行页按 `<包名>#<行 id>` 取 key。0.2.2-rc.5 起的契约仍成立：
+  `isConcurrencySafe` 必须是谓词；`user/message` 里宿主注入的 `runtime-context`/`time-context` 不能当作用户输入；
+  `agent/turn-stopping` 是 serial 事件；被拒绝的 `off` 不算关闭意图（D23）。
+- **宿主版本下限**：`package.json` 的 `engines.dsh = ">=0.3.0-rc.2"` 由 DSH 在 profile 加载时判定（`includePrerelease`，
+单一下限，不随宿主小版本调整）；不满足时本 bundle 被跳过而不是半载入（D24 语义；当前下限见 D35）。
+  `engines.node` 与宿主对齐为 `^24.22.3 || >=26.13.1`。
 - 未验证版本（`--latest`）可运行但 `status`/`on` 告警；激活时对比 `tools/list` 与 `toolsets.json` 快照报“工具面漂移”。
 
 ## 14. 文档地图

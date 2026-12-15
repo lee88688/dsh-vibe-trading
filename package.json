@@ -1,6 +1,6 @@
 {
   "name": "@monsterlee/dsh-vibe-trading",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "license": "MIT",
   "description": "Run Vibe-Trading's finance research tools, skills, and number-verification discipline inside DeepSeek Harness (DSH runs the agent loop).",
   "keywords": [
@@ -28,8 +28,8 @@
   },
   "type": "module",
   "engines": {
-    "node": ">=24.9.0",
-    "dsh": ">=0.2.2-rc.5"
+    "node": "^24.22.3 || >=26.13.1",
+    "dsh": ">=0.3.0-rc.2"
   },
   "main": "dist/index.js",
   "exports": {
@@ -65,13 +65,14 @@
     "check": "node scripts/validate/check_manifest.mjs",
     "check:docs": "node scripts/validate/check_docs_links.mjs",
     "check:private": "node scripts/validate/check_private.mjs",
+    "check:tests": "node scripts/validate/check_test_count.mjs",
     "docs:tools": "node scripts/validate/gen_tool_surface_doc.mjs",
     "check:tools": "node scripts/validate/gen_tool_surface_doc.mjs --check",
     "check:worker": "node scripts/validate/py.mjs scripts/validate/check_worker.py",
     "check:grounding": "node scripts/validate/py.mjs scripts/validate/check_grounding.py",
-    "verify": "npm run typecheck && npm run build && node tests/run-all.mjs && node scripts/validate/check_manifest.mjs",
+    "verify": "npm run typecheck && npm run build && node tests/run-all.mjs && npm run check:tests && node scripts/validate/check_manifest.mjs",
     "verify:all": "npm run verify && npm run check:docs && npm run check:private && npm run check:tools && node scripts/validate/check_pin.mjs && npm run check:worker && npm run check:grounding && npm run check:surface",
-    "verify:ci": "npm run typecheck && npm run build && node tests/run-all.mjs && node scripts/validate/check_manifest.mjs && npm run check:docs && npm run check:private && npm run check:tools && node scripts/validate/check_pin.mjs",
+    "verify:ci": "npm run typecheck && npm run build && node tests/run-all.mjs && npm run check:tests && node scripts/validate/check_manifest.mjs && npm run check:docs && npm run check:private && npm run check:tools && node scripts/validate/check_pin.mjs",
     "check:pin": "node scripts/validate/check_pin.mjs",
     "release:status": "node scripts/dev/release.mjs status",
     "release:plan": "node scripts/dev/release-plan.mjs plan",

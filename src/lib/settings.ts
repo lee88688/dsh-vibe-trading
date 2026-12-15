@@ -20,7 +20,7 @@
  * read as-is and every value falls back to its default.
  */
 
-import { readFileSync } from 'node:fs'
+import { readFileSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -200,11 +200,22 @@ export function liveConfig(installConfig: any, settings: PluginSettings) {
  * A second copy would be a different module instance; volatile metadata and the
  * `~standard` hook are read by the Loader, so the schema must be built by the
  * very library the host uses. `process.argv[1]` is the host entry, which is how
- * `gate-record.ts` reaches the running `dsh-session` module as well.
+ * `gate-record.ts` reaches the running `dsh-session-store` (or, on older hosts,
+ * `dsh-session`) module as well. Both resolve through the real path: a POSIX
+ * global install starts via a `bin/` symlink, and `createRequire` from the
+ * symlink's directory would not find the host's nested `node_modules`.
  */
+function realHostPath(from: string): string {
+  try {
+    return realpathSync(from)
+  } catch {
+    return path.resolve(from)
+  }
+}
+
 function hostRequireAnchor(): string | undefined {
   const argv = process.argv[1]
-  if (argv && argv.length > 0) return path.resolve(argv)
+  if (argv && argv.length > 0) return realHostPath(argv)
   return undefined
 }
 
@@ -221,7 +232,7 @@ export function loadHostSchema(anchor?: string): Promise<any> {
   const resolve = async () => {
     const from = anchor ?? hostRequireAnchor()
     if (!from) throw new Error('host entry (process.argv[1]) is unknown')
-    const hostRequire = createRequire(path.resolve(from))
+    const hostRequire = createRequire(realHostPath(from))
     const pkgPath = hostRequire.resolve('@deepseek-ai/schemastery/package.json')
     const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
     const entry = pkg?.exports?.['.']?.import ?? pkg?.module ?? pkg?.main
