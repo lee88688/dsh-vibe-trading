@@ -144,15 +144,27 @@ test('a missing strategy file keeps the default spec and reports the gap', async
   assert.ok(payload.quality.missing.includes('code/signal_engine.py'))
 })
 
-test('resolveRunsRoot prefers the explicit worker root and falls back to the runtime home', () => {
+test('resolveRunsRoot derives the chart root from the worker runtime home (never allowedRunRoots)', () => {
+  const env = { VIBE_TRADING_HOME: path.join(os.tmpdir(), 'dvt-runs-root-env') }
+  // Default: <vibeHome>/dsh/work/runs — exactly where the worker writes.
   assert.equal(
-    resolveRunsRoot({ worker: { allowedRunRoots: 'C:/tmp/runs-a' } }, {}),
-    path.resolve('C:/tmp/runs-a'),
+    resolveRunsRoot({}, env),
+    path.resolve(path.join(env.VIBE_TRADING_HOME, 'dsh', 'work', 'runs')),
   )
+  // Install fact `workDir` from config.json wins over the derived default.
   assert.equal(
-    resolveRunsRoot({ worker: { allowedRunRoots: 'C:/tmp/runs-a,C:/tmp/runs-b' } }, {}),
-    path.resolve('C:/tmp/runs-a'),
+    resolveRunsRoot({ workDir: 'C:/tmp/vt-work' }, env),
+    path.resolve(path.join('C:/tmp/vt-work', 'runs')),
   )
-  const derived = resolveRunsRoot({ worker: { runtimeHome: 'C:/tmp/vt-work' } }, {})
-  assert.equal(derived, path.join(path.resolve('C:/tmp/vt-work'), 'runs'))
+  // Explicit `worker.runtimeHome` wins over `workDir`.
+  assert.equal(
+    resolveRunsRoot({ workDir: 'C:/tmp/vt-work', worker: { runtimeHome: 'C:/tmp/vt-runtime' } }, env),
+    path.resolve(path.join('C:/tmp/vt-runtime', 'runs')),
+  )
+  // `worker.allowedRunRoots` is a read allow-list, not the chart root: the
+  // chart route serves the worker's run tree so both agree on run keys.
+  assert.equal(
+    resolveRunsRoot({ worker: { allowedRunRoots: 'C:/tmp/runs-a,C:/tmp/runs-b' } }, env),
+    path.resolve(path.join(env.VIBE_TRADING_HOME, 'dsh', 'work', 'runs')),
+  )
 })

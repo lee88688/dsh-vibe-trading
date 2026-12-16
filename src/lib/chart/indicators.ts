@@ -5,13 +5,13 @@
  * computed here so toggling/parameter changes need no refetch. Every function is
  * pure and aligned with the input array (null where the window is incomplete).
  */
-import type { ChartBar, ChartIndicator, ChartIndicatorInput } from './types.js'
+import type { ChartBar, ChartIndicator, ChartIndicatorInput, ChartTime } from './types.js'
 
 export type Maybe = number | null
 
-/** One chart point; the time is the bar's date string. */
+/** One chart point; the time is the bar's canonical chart time. */
 export interface Point {
-  time: string
+  time: ChartTime
   value: number
 }
 
@@ -74,8 +74,16 @@ export function stddev(values: Maybe[], window: number, ddof = 0): Maybe[] {
     if (buffer.length > window) buffer.shift()
     if (buffer.length === window) {
       const mean = buffer.reduce((sum, entry) => sum + entry, 0) / window
-      const variance = buffer.reduce((sum, entry) => sum + (entry - mean) ** 2, 0) / (window - ddof)
-      out.push(Math.sqrt(variance))
+      const denominator = window - ddof
+      // Sample deviation needs at least two points; pandas yields NaN for
+      // `rolling(1).std()`, so the chart treats that edge as "no value" rather
+      // than poisoning the series with NaN/Infinity.
+      if (denominator <= 0) {
+        out.push(null)
+      } else {
+        const variance = buffer.reduce((sum, entry) => sum + (entry - mean) ** 2, 0) / denominator
+        out.push(Math.sqrt(variance))
+      }
     } else {
       out.push(null)
     }
@@ -234,7 +242,7 @@ export function atr(bars: ChartBar[], window: number): Maybe[] {
 }
 
 /** Align computed values with bar times, dropping leading/nulling points. */
-export function points(times: string[], values: Maybe[]): Point[] {
+export function points(times: ChartTime[], values: Maybe[]): Point[] {
   const out: Point[] = []
   for (let index = 0; index < times.length && index < values.length; index += 1) {
     const value = values[index]

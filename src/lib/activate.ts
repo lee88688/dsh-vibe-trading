@@ -9,7 +9,7 @@
 import { randomUUID } from 'node:crypto'
 import { createGatewayTools } from './gateway.js'
 import { timeoutForTool } from './worker.js'
-import { chartSpecHint } from './chart/reminder.js'
+import { appendChartSpecHint } from './chart/reminder.js'
 import type { SessionState, ToolDefinition, ToolSummary } from '../types.js'
 import { TEXT_OUTPUT } from './tool-output.js'
 import { pluginLogNow } from './log.js'
@@ -100,10 +100,7 @@ function defineToolFromWorker(tool: ToolSummary, { worker, agentId, cfg, env, gr
       // A successful backtest is the moment the chart spec should exist; one
       // short advisory lets the model fix a missing/invalid sidecar in the same
       // turn, before the call-id footer.
-      if (tool.name === 'backtest' && result?.isError !== true) {
-        const hint = await chartSpecHint(callArgs?.run_dir).catch(() => null)
-        if (hint !== null) text = `${text}\n\n${hint}`
-      }
+      text = await appendChartSpecHint(tool.name, callArgs, result, text)
       // Vibe-Trading's figures contract can address one exact tool call; DSH does
       // not surface tool-call ids to the model, so append the id we ingested with.
       return grounding?.enabled ? `${text}\n\n[tool_call_id: ${callId}]` : text

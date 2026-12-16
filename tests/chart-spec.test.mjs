@@ -122,3 +122,118 @@ test('the analyzer is bounded to eight indicators', () => {
   const spec = analyze(lines.join('\n'))
   assert.equal(spec.indicators.length, 8)
 })
+
+test('a one-line CHART_INDICATORS literal is recognized and parsed', () => {
+  const spec = analyze(
+    [
+      'CHART_INDICATORS = [{"kind": "ma", "window": 20}, {"kind": "rsi", "window": 14}]',
+      '',
+      'class SignalEngine:',
+      '    def generate(self, data_map):',
+      '        x = close.rolling(5).mean()',
+    ].join('\n'),
+  )
+  assert.equal(spec.mode, 'declared')
+  assert.deepEqual(ids(spec), ['ma:20', 'rsi:14'])
+
+  const singleQuoted = analyze(
+    ["CHART_INDICATORS = [{'kind': 'boll', 'window': 60}, {'kind': 'kdj', 'params': {'n': 14}},]"].join('\n'),
+  )
+  assert.equal(singleQuoted.mode, 'declared')
+  assert.deepEqual(ids(singleQuoted), ['boll:60:width2', 'kdj:14-3-3'])
+})
+
+test('a CHART_INDICATORS literal with a bad entry keeps the valid ones and warns', () => {
+  const result = analyzeStrategySource(
+    [
+      'CHART_INDICATORS = [',
+      '    {"kind": "ma", "window": 20},',
+      '    {"kind": "kdj", "params": {"n": 2.5}},',
+      ']',
+    ].join('\n'),
+    { strategyFile: 'code/signal_engine.py' },
+  )
+  assert.equal(result.spec.mode, 'declared')
+  assert.deepEqual(result.spec.indicators.map((indicator) => indicator.id), ['ma:20'])
+  assert.ok(result.warnings.some((warning) => warning.includes('CHART_INDICATORS')))
+  assert.ok(result.warnings.some((warning) => warning.includes('有 1 条指标被忽略')))
+  assert.ok(result.warnings.some((warning) => warning.includes('params.n')))
+})
+
+test('EWM and pct_change windows are inferred from source', () => {
+  const spec = analyze(
+    [
+      'class SignalEngine:',
+      '    span = 10',
+      '',
+      '    def generate(self, data_map):',
+      '        fast = close.ewm(span=self.span, adjust=False).mean()',
+      '        slow = close.ewm(span=30).mean()',
+      '        r5 = close.pct_change(5)',
+      '        r20 = close.pct_change(periods=20)',
+      '        daily = close.pct_change()',
+    ].join('\n'),
+  )
+  assert.equal(spec.mode, 'inferred')
+  assert.deepEqual(ids(spec), ['momentum:5', 'momentum:20', 'ema:10', 'ema:30'])
+})
+
+test('named indicators keep distinct ids derived from their effective params', () => {
+  const spec = analyze(
+    [
+      'class SignalEngine:',
+      '    def generate(self, data_map):',
+      '        r = rsi(close, 14)',
+      '        m = macd(close)',
+      '        k = kdj(df)',
+      '        b = boll(close, 20)',
+      '        a = atr(df, 14)',
+    ].join('\n'),
+  )
+  const names = ids(spec)
+  for (const expected of ['rsi:14', 'macd:12-26-9', 'kdj:9-3-3', 'boll:20:width2', 'atr:14']) {
+    assert.ok(names.includes(expected), `missing ${expected} in ${names.join(', ')}`)
+  }
+  assert.equal(new Set(names).size, names.length)
+  // Labels follow the same effective parameters.
+  const byId = new Map(spec.indicators.map((indicator) => [indicator.id, indicator]))
+  assert.equal(byId.get('macd:12-26-9').label, 'MACD(12,26,9)')
+  assert.equal(byId.get('boll:20:width2').label, 'BOLL(20,2)')
+  assert.equal(byId.get('kdj:9-3-3').label, 'KDJ(9,3,3)')
+})
+
+test('source inference beyond eight indicators reports the truncation as a warning', () => {
+  const lines = ['class SignalEngine:', '    def generate(self, data_map):']
+  for (const window of [3, 5, 8, 10, 13, 15, 20, 34, 55, 89]) {
+    lines.push(`        m${window} = close.rolling(${window}).mean()`)
+  }
+  const result = analyzeStrategySource(lines.join('\n'), { strategyFile: 'code/signal_engine.py' })
+  assert.equal(result.spec.indicators.length, 8)
+  assert.ok(result.warnings.some((warning) => warning.includes('超过 8 条') && warning.includes('已忽略 2 条')))
+})
+
+test('a commented-out CHART_INDICATORS assignment is ignored', () => {
+  const commented = analyze(
+    [
+      'class SignalEngine:',
+      '    # CHART_INDICATORS = [{"kind": "ma", "window": 20}]',
+      '    def generate(self, data_map):',
+      '        x = close.rolling(5).mean()',
+    ].join('\n'),
+  )
+  assert.equal(commented.mode, 'inferred')
+  assert.deepEqual(ids(commented), ['ma:5'])
+
+  // A real assignment after a commented one still wins.
+  const both = analyze(
+    [
+      '# CHART_INDICATORS = [{"kind": "ma", "window": 99}]',
+      'CHART_INDICATORS = [{"kind": "ma", "window": 20}]',
+      'class SignalEngine:',
+      '    def generate(self, data_map):',
+      '        x = close.rolling(5).mean()',
+    ].join('\n'),
+  )
+  assert.equal(both.mode, 'declared')
+  assert.deepEqual(ids(both), ['ma:20'])
+})

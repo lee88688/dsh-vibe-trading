@@ -13,15 +13,34 @@ import { BacktestTabBody, BacktestTabTitle } from './panel'
 import { BacktestTail } from './tail'
 import { ensureBacktestStyles } from './styles'
 
+/** Why opening the chart tab failed; the tail card phrases each case separately. */
+export type OpenBacktestResult =
+  | { ok: true }
+  | { ok: false; reason: 'no-sidebar' | 'invalid-run' | 'open-failed'; detail?: string }
+
+function errorDetail(error: unknown): string {
+  if (error !== null && typeof error === 'object' && typeof (error as { message?: unknown }).message === 'string') {
+    return (error as { message: string }).message
+  }
+  return String(error)
+}
+
 /** Open (or focus) the right-Sidebar chart tab for one run. */
-export function openBacktestTab(ctx: any, runKey: string): boolean {
-  const right = ctx?.get?.('sidebarRight')
-  if (typeof right?.openResource !== 'function' || typeof runKey !== 'string' || runKey === '') return false
+export function openBacktestTab(ctx: any, runKey: string): OpenBacktestResult {
+  if (typeof runKey !== 'string' || runKey.trim() === '') return { ok: false, reason: 'invalid-run' }
+  const key = runKey.trim()
+  let right: any
   try {
-    right.openResource(resourceAddress(runKey), { params: { run: runKey } })
-    return true
-  } catch {
-    return false
+    right = ctx?.get?.('sidebarRight')
+  } catch (error) {
+    return { ok: false, reason: 'open-failed', detail: errorDetail(error) }
+  }
+  if (typeof right?.openResource !== 'function') return { ok: false, reason: 'no-sidebar' }
+  try {
+    right.openResource(resourceAddress(key), { params: { run: key } })
+    return { ok: true }
+  } catch (error) {
+    return { ok: false, reason: 'open-failed', detail: errorDetail(error) }
   }
 }
 

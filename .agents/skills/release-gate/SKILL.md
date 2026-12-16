@@ -14,7 +14,8 @@ whenToUse: 当提交会改动 prompt/、worker/、toolsets.json、client/**、en
 - `prompt/**`（领域提示词）
 - `worker/**`（Python worker）
 - `toolsets.json`（工具面）
-- `client/**`（前端半：插件页配置表单、会话芯片、turnTail 门禁面板）
+- `client/**`（前端半：插件页配置表单、会话芯片、turnTail 门禁面板、turnTail 回测卡片、回测图表 tab 与
+  `chart_spec.json` 声明渲染）
 - `package.json` 的 `engines.dsh`（宿主版本下限）
 
 改这个清单要同时改 policy 文件、本 skill 和 `docs/development.md`。
@@ -22,14 +23,20 @@ whenToUse: 当提交会改动 prompt/、worker/、toolsets.json、client/**、en
 ## 必须先跑完的验证
 
 1. `pnpm verify:all` 全绿。它覆盖 typecheck/build/全部单测/manifest/docs/private/tools/pin，
-   以及需要 `uv sync` + 外网的 `check:worker`、`check:grounding`、`check:surface`。
+   以及 Python 检查 `check:worker`（需装有 `vibe-trading-ai` 的 Python 环境 + 外网）、`check:grounding`
+   与 `check:surface`（离线，Python 环境可用 `uv sync --frozen` 或运行时 venv）。
 2. 涉及 prompt / 工具面 / worker：加载 skill `vt-parity-check`，对照上游 Vibe-Trading 检查漂移，
    把结论写进提交正文。
 3. 真机会话 smoke（`docs/development.md` §4、§5）：至少覆盖受影响场景——`/vibe-trading on`、
    调用相关工具、数字门禁（`report_figures`）跑通；按场景矩阵选取，不必全跑。
-4. 前端（`client/**` → `dist/client.js`）没有自动验证手段：必须在本地真实加载插件后打开 DSH Web 页面，检查
-   插件页「配置」表单、会话芯片、turnTail 面板是否正常；可用 skill `agent-browser` 截图并读控制台报错。
-5. 任何一步失败或跑不了（缺 uv、无外网、没有宿主、无法打开页面）→ **不要写 footer**。
+4. 前端（`client/**` → `dist/client.js`）的纯函数/组件逻辑由 `tests/client*.test.mjs` 覆盖，但真实渲染与
+   交互没有自动验证手段：必须在本地真实加载插件后打开 DSH Web 页面，检查插件页「配置」表单、会话芯片、
+   turnTail 门禁面板是否正常；**改到回测图表时**还要按
+   `docs/development.md` §3「回测图表（v1）真机验收」逐项核对：turnTail 回测卡片（单 run / 多 run 展开
+   收起、`查看图表`、失败提示）、右栏 `回测 · …` tab（标题/页头/指标卡/各 pane/console 无报错）、
+   `chart_spec.json` 声明（指标 + 标注 + `zscore_cumsum` series、非法条目 quality note、超限 warning）、
+   错误与重试态、刷新后按 run key 重新取数；可用 skill `agent-browser` 截图并读控制台报错。
+5. 任何一步失败或跑不了（缺 Python 环境、无外网、没有宿主、无法打开页面）→ **不要写 footer**。
 
 ## Footer 写法
 

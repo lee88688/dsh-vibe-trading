@@ -4,13 +4,20 @@
  * An annotation is a presentation opinion, not an engine result: the host can
  * check its symbol/time/price geometry but not whether the drawing is "right".
  * Invalid entries are skipped individually so one typo cannot hide the rest.
+ *
+ * Times are mapped to the run's canonical `ChartTime` (daily date string or
+ * intraday UTC epoch seconds) before matching against the bars; an annotation
+ * whose time cannot be matched to a bar of its symbol is skipped with a note.
  */
+import { MAX_CHART_ANNOTATIONS } from './declaration.js'
+import { canonicalEventTime, timeFrameFromBars } from './time.js'
 import type {
   ChartAnchor,
   ChartAnnotation,
   ChartAnnotationLineStyle,
   ChartAnnotationTone,
   ChartBar,
+  ChartTime,
 } from './types.js'
 
 const TONES: ReadonlyArray<ChartAnnotationTone> = ['accent', 'warn', 'success', 'muted']
@@ -32,6 +39,12 @@ export interface ParsedAnnotations {
   notes: string[]
 }
 
+/** Time mapping for annotations; `parseAnnotations` falls back to the bar grid. */
+export interface AnnotationTimeOptions {
+  /** Map a raw time value to the run's canonical chart time; `null` when unmatched. */
+  canonicalizeTime?: (raw: unknown) => ChartTime | null
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -43,14 +56,6 @@ function text(value: unknown): string {
 function number(value: unknown): number | null {
   const parsed = typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN
   return Number.isFinite(parsed) ? parsed : null
-}
-
-function parseAnchor(value: unknown): ChartAnchor | null {
-  if (!isRecord(value)) return null
-  const time = text(value.time)
-  const price = number(value.price)
-  if (time === '' || price === null) return null
-  return { time, price }
 }
 
 function toneOf(value: unknown, fallback: ChartAnnotationTone): ChartAnnotationTone {
@@ -74,7 +79,7 @@ function labelOf(value: unknown): string | undefined {
 
 interface Symbols {
   bars: Map<string, ChartBar[]>
-  times: Map<string, Set<string>>
+  times: Map<string, Set<ChartTime>>
   min: Map<string, number>
   max: Map<string, number>
   defaultSymbol?: string
@@ -84,7 +89,7 @@ function buildSymbols(
   barsBySymbol: Map<string, ChartBar[]>,
   defaultSymbol: string | undefined,
 ): Symbols {
-  const times = new Map<string, Set<string>>()
+  const times = new Map<string, Set<ChartTime>>()
   const min = new Map<string, number>()
   const max = new Map<string, number>()
   for (const [code, bars] of barsBySymbol) {
@@ -108,8 +113,8 @@ function resolveSymbol(raw: unknown, symbols: Symbols): string | null {
   return null
 }
 
-function validTime(symbol: string, time: string, symbols: Symbols): boolean {
-  return (symbols.times.get(symbol) ?? new Set<string>()).has(time)
+function validTime(symbol: string, time: ChartTime, symbols: Symbols): boolean {
+  return (symbols.times.get(symbol) ?? new Set<ChartTime>()).has(time)
 }
 
 function validPrice(symbol: string, price: number, symbols: Symbols): boolean {
@@ -131,25 +136,54 @@ function base(entry: Record<string, unknown>, symbol: string, fallbackTone: Char
   }
 }
 
+function parseAnchor(
+  value: unknown,
+  canonicalize: (raw: unknown) => ChartTime | null,
+): ChartAnchor | null {
+  if (!isRecord(value)) return null
+  const price = number(value.price)
+  if (price === null) return null
+  const time = canonicalize(value.time)
+  if (time === null) return null
+  return { time, price }
+}
+
+/** Whether a field was supplied at all (an empty string counts as absent). */
+function supplied(value: unknown): boolean {
+  if (value === undefined || value === null) return false
+  if (typeof value === 'string') return value.trim() !== ''
+  return true
+}
+
 /**
  * Validate raw entries against the run's bars.
  * @param raw - entries from `chart_spec.json`.
  * @param barsBySymbol - saved bars for every symbol in the run.
  * @param defaultSymbol - single-symbol runs may omit `symbol`.
+ * @param options - canonical time mapping from the run's frame; inferred from
+ *   the bars when omitted.
  */
 export function parseAnnotations(
   raw: unknown[],
   barsBySymbol: Map<string, ChartBar[]>,
   defaultSymbol?: string,
+  options: AnnotationTimeOptions = {},
 ): ParsedAnnotations {
   const symbols = buildSymbols(barsBySymbol, defaultSymbol)
+  const frame = options.canonicalizeTime === undefined ? timeFrameFromBars(barsBySymbol.values()) : null
+  const canonicalize: (value: unknown) => ChartTime | null =
+    options.canonicalizeTime ?? ((value) => canonicalEventTime(frame!, value))
   const annotations: ChartAnnotation[] = []
   const notes: string[] = []
   const skip = (reason: string): void => {
     if (notes.length < MAX_NOTES) notes.push(reason)
   }
 
-  for (const entry of raw) {
+  if (raw.length > MAX_CHART_ANNOTATIONS) {
+    notes.push(`标注超过 ${MAX_CHART_ANNOTATIONS} 条，已忽略 ${raw.length - MAX_CHART_ANNOTATIONS} 条`)
+  }
+
+  for (const entry of raw.slice(0, MAX_CHART_ANNOTATIONS)) {
     if (!isRecord(entry)) {
       skip('标注条目不是对象，已忽略')
       continue
@@ -163,16 +197,19 @@ export function parseAnnotations(
 
     if (type === 'line') {
       const requested = text(entry.mode).toLowerCase()
-      const from = parseAnchor(entry.from)
-      const to = parseAnchor(entry.to)
+      const from = parseAnchor(entry.from, canonicalize)
+      const to = parseAnchor(entry.to, canonicalize)
       const price = number(entry.price)
-      const time = text(entry.time)
+      const time = canonicalize(entry.time)
+      const hasTimeField = supplied(entry.time)
+      const hasFromField = supplied(entry.from)
+      const hasToField = supplied(entry.to)
       const mode =
         requested === 'horizontal' || requested === 'vertical' || requested === 'segment'
           ? requested
-          : price !== null && from === null && time === ''
+          : price !== null && !hasFromField && !hasToField && !hasTimeField
             ? 'horizontal'
-            : time !== '' && price === null && from === null
+            : hasTimeField && price === null && !hasFromField && !hasToField
               ? 'vertical'
               : from !== null && to !== null
                 ? 'segment'
@@ -190,8 +227,8 @@ export function parseAnnotations(
           ...base(entry, symbol, 'accent'),
         })
       } else if (mode === 'vertical') {
-        if (time === '' || !validTime(symbol, time, symbols)) {
-          skip('垂直线的 time 必须是该标的的 bar 日期，已忽略')
+        if (time === null || !validTime(symbol, time, symbols)) {
+          skip('垂直线的 time 必须是该标的的 bar 时间，已忽略')
           continue
         }
         annotations.push({ type: 'line', mode, time, ...base(entry, symbol, 'accent') })
@@ -223,8 +260,8 @@ export function parseAnnotations(
     }
 
     if (type === 'box') {
-      const from = parseAnchor(entry.from)
-      const to = parseAnchor(entry.to)
+      const from = parseAnchor(entry.from, canonicalize)
+      const to = parseAnchor(entry.to, canonicalize)
       if (from === null || to === null || !validTime(symbol, from.time, symbols) || !validTime(symbol, to.time, symbols)) {
         skip('矩形的 from/to 必须带合法时间和价格，已忽略')
         continue
@@ -238,10 +275,10 @@ export function parseAnnotations(
     }
 
     if (type === 'point') {
-      const time = text(entry.time)
+      const time = canonicalize(entry.time)
       const price = number(entry.price)
-      if (time === '' || price === null || !validTime(symbol, time, symbols)) {
-        skip('point 的 time 必须是该标的的 bar 日期，已忽略')
+      if (time === null || price === null || !validTime(symbol, time, symbols)) {
+        skip('point 的 time 必须是该标的的 bar 时间，已忽略')
         continue
       }
       if (!validPrice(symbol, price, symbols)) {

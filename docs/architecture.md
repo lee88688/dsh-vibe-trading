@@ -53,7 +53,8 @@ dsh-vibe-trading/
 ├─ client/                    # 客户端半源码（TSX）：状态芯片 / 门禁面板 / 设置页 / 回测图表
 │  ├─ index.tsx               # 客户端入口（构建为 dist/client.js）
 │  ├─ constants.ts            # PLUGIN_ID / 投影 key / tab id
-│  └─ backtest/               # 回测图表 tab、turnTail 链接、指标/标注与样式
+│  └─ backtest/               # 回测卡片、右栏图表 tab、payload 校验、指标/标注与样式
+│     └─ register.ts          # 回测相关贡献注册（turnTail 卡片、sidebarRightTabs + tab body/title）
 ├─ dist/                      # tsc + esbuild 产物（package.json main/exports 指向这里）
 ├─ worker/
 │   └─ vibe_trading_worker.py # Python worker（JSON-RPC，直调 registry）
@@ -96,49 +97,74 @@ VT 所有 `get_runtime_root()/xxx` 路径因此落在 `dsh/work` 下，和原版
 
 客户端半由 `scripts/dev/build-client.mjs`（esbuild）构建为 `dist/client.js`，平台入口是
 `exports["./client"]`；源码在 `client/`，只允许 require 平台 seed（`react` / `react/jsx-runtime`），
-其余（包括图表库）全部打进来。`client/index.tsx` 注册四个贡献：
+其余（包括图表库 `lightweight-charts` 及其依赖 `fancy-canvas`）全部打进来。客户端半注册以下贡献
+（入口 `client/index.tsx`；回测相关由 `client/backtest/register.ts` 的 `registerBacktest` 注册）：
 
-| 表面 | 注册 | 作用 |
-|---|---|---|
-| `conversation.input.left` | 状态芯片 | 读 `vibeTrading` 投影，显示本会话是否启用 |
-| `conversation.chat.turnTail` | 门禁面板（order 20） | 数字门禁未通过的轮末三组折叠面板 |
-| `conversation.chat.turnTail` | 回测链接（order 30） | 本轮回测 run 的入口，无 run 时返回 null |
-| `sidebar.right.pane.tab` | 回测图表 tab | 官方右栏资源页；`better-sidebar` 启用时同样渲染 |
+| 表面 | 注册 | 作用 | 源码 |
+|---|---|---|---|
+| `conversation.input.left` | 状态芯片 | 读 `vibeTrading` 投影，显示本会话是否启用 | `client/index.tsx` |
+| `conversation.chat.turnTail` | 门禁面板（order 20） | 数字门禁未通过的轮末三组折叠面板 | `client/index.tsx` |
+| `conversation.chat.turnTail` | 回测卡片（order 30） | 本轮回测 run 的卡片入口（单 run `回测结果 · <run>`、metrics、非 ok 状态；多 run 可展开/收起），无 run 时返回 null | `client/backtest/register.ts` |
+| `plugins.bundle.config` | 配置表单（bundle 页） | key = bundle 包名（`@monsterlee/dsh-vibe-trading`）；写 profile 行的 volatile 设置 | `client/index.tsx` + `client/constants.ts` |
+| `plugins.row.config` | 配置表单（行页） | key = `<包名>#<Loader 行 id>`（`@monsterlee/dsh-vibe-trading#dsh-vibe-trading`）；与 bundle 页同一表单 | 同上 |
+| `sidebar.right.pane.tab` + `.title` | 回测图表 tab | 官方右栏资源页：注册 `vibe-trading-backtest` 资源类型与 body/title slot，经 `sidebarRight.openResource` 打开；`better-sidebar` 启用时同样渲染 | `client/backtest/register.ts` |
 
 **回测链路（不写 VT、不改 VT）**：
 
-1. **探测**：`vibeTrading` 投影（stateVersion 5）折叠 `tool/call`（`name === "backtest"`）与其
-   `tool/result`：从参数/结果的 `run_dir` 得到 runs 根下的相对 key，从结果 summary 取 codes 与
-   四个指标（容错门禁的 `[tool_call_id: …]` footer 和非纯 JSON 文本）。每轮最多 6 个、最近 20 轮，
-   `calls` 只保留在飞记录；全部是持久化日志的函数，刷新/切会话可复现。
-2. **链接**：`turnTail` 在回答下方渲染 `回测结果` 行（状态 + codes + 总收益/最大回撤/Sharpe +
-   `查看图表`）。点击调用 `ctx.get('sidebarRight').openResource('dsh-resource://vibe-trading-backtest/run/<key>', { params: { run: key } })`；
-   没有该服务的宿主只在行内提示"未提供右侧栏"。
+1. **探测**：`vibeTrading` 投影（stateVersion 6；v5 checkpoint 作废）折叠 `tool/call` 与其 `tool/result`：
+   既识别直接调用 `backtest`（`name === "backtest"`），也识别 `vt_call("backtest", …)`（解析外层
+   `arguments` 的 `name` 与内层 `arguments`）；从参数/结果的 `run_dir` 得到 runs 根下的相对 key（保留嵌套
+   key，不再截成 basename），从结果 summary 取 codes 与四个指标（容错门禁的 `[tool_call_id: …]` footer
+   和非纯 JSON 文本）。每轮最多 6 个、最近 20 轮；`calls` 只保留在飞记录，`turn/end` 时仍 pending 的 ref
+   标为 `error`；全部是持久化日志的函数，刷新/切会话可复现。
+2. **卡片**：`turnTail` 在回答下方渲染回测卡片。单 run 头部为 `回测结果 · <run key>`（悬停 title 为
+   `run · title`，codes 在 title 里），第二行 `收益/回撤/Sharpe`（缺失显示 `—`），仅状态非 `ok` 才显示
+   状态徽标，右侧 `查看图表`；同轮多 run 显示 `回测结果（N）`（任一非 ok 附 `部分未完成`），默认展开
+   前 4 行，`全部 N 个`/`收起` 只控制行数，点击头部整体收起/展开（收起时行真正隐藏），行内同样有
+   metrics/状态/`查看图表`。点击调用
+   `ctx.get('sidebarRight').openResource('dsh-resource://vibe-trading-backtest/run/<key>', { params: { run: key } })`；
+   没有该服务时提示 `当前宿主未提供右侧栏，无法打开图表`，`openResource` 抛错时提示
+   `打开图表失败：<原因>`，成功打开后清空提示。
 3. **数据**：Host 侧 `src/lib/chart/` 直接读 run 目录的文档化产物（`run_card.json`、`config.json`、
    `artifacts/ohlcv_*.csv`、`equity.csv`、`metrics.csv`、`trades.csv`、`positions.csv`、
    `target_positions.csv`、`rebalance_notes.json`、`risk_xray.json`、`code/signal_engine.py`），
    归一化成 schema 1 的 JSON，经 `ctx.connection.fetch.register({ path: '/api/vibe-trading.backtest' })`
    提供给浏览器（客户端用文档相对 URL `api/vibe-trading.backtest?run=…`，Web/Desktop 两种 carrier 共用）。
-   run key 逐段校验并解析在 runs 根下（不接受客户端路径）；解析失败返回 `{ ok:false, error }` 并由 tab
-   原样展示原因；同 key 按文件 mtime 做 8 项 LRU 缓存。
+   runs 根固定为与 worker 同源的 `resolveRuntimeHome(cfg)/runs`（`config.json` 的 `workDir` /
+   `worker.runtimeHome` 参与解析）；`worker.allowedRunRoots` 只是 worker 的允许读取根，**不作为图表根**——
+   把它改成替换默认 runs 根的高级用法不会出卡片（run_dir 不在图表根内）且图表路由 404，默认或只追加额外根不受影响；
+   `apply` 检测到该配置会在 `plugin.log` 写一行 warning（行为不变）。run key 逐段校验（禁止绝对路径/`..`/控制字符/Windows 非法字符等）、解析后
+   对 run 目录与读取的每个 artifact 做 realpath 包含检查（防 symlink/junction 逃逸），不接受客户端路径；
+   `codes` 只接受安全 symbol 标识（`^?[A-Za-z0-9][A-Za-z0-9._=-]*`、≤64 字符、不含 `..`；合法 codes ≤32 个），
+   `ohlcv_*.csv` 只从 `artifacts/` 目录匹配且最多 64 个。
+   解析失败返回 `{ ok:false, error }` 并由 tab 原样展示原因；同 key 按文件 mtime 签名做 **8 项 LRU 缓存**。
 4. **tab**：右栏 tab 类型 `id=vibe-trading-backtest`（body/title slot key
-   `@monsterlee/dsh-vibe-trading/backtest`），从 `useTabInfo()` 的 resource 地址取 run key，挂载时
-   fetch、卸载时 abort；同一资源地址复用已有 tab，刷新后按 key 重新取数。**不维护 run 列表/历史浏览**，
-   只能从对话里的链接进入。
+   `@monsterlee/dsh-vibe-trading/backtest`），从 `useTabInfo()` 的 resource 地址或 `params.run` 取 run key，
+   挂载时 fetch（超时/可重试）、卸载时 abort；同一资源地址复用已有 tab，刷新后按 key 重新取数。tab 标题为
+   `回测 · <run key 末两段>`（≤2 段时即全 key，完整 key 放 title）；body 标题取 `run.title`（codes 用
+   ` · ` 连接，无 codes 时取 run key 末段），副标题 `start → end · interval · source`。**不维护 run 列表/
+   历史浏览**，只能从对话里的卡片进入。
 
 **图表内容**：lightweight-charts v5（Apache-2.0，打进 client bundle）绘制 5 个基础联动 pane：
 K 线（买卖点 marker + MA/EMA/BOLL 叠加 + `chart_spec.json` 的 line/box/point 标注）、副图
 （成交量或策略指标）、目标/实际权重、净值 vs 基准、回撤曲线；若声明了可复算 `series`，每条再加一个
 独立副图。上方指标卡（总收益/年化/最大回撤/Sharpe/胜率/交易数/基准/超额）、质量徽章与警告、
 回撤区间表、交易明细表、调仓记录、指标来源（含输入/源码行证据）和按标的/离场原因的结构化分解。
-区间（1M/3M/6M/1Y/ALL）只改可视范围。
+区间（1M/3M/6M/1Y/ALL）与回撤聚焦只改可视范围、不重建整图；副图下拉按指标 id 选择（同 kind 多指标
+分别列出）；图表/面板的错误态有 `role=alert` 与 `重试`，loading 为 `role=status`。**时间**：日线 run 用
+`YYYY-MM-DD` 字符串，日内/带时区 run 用 UTC epoch 秒（number，time scale 打开时间显示）；bar、交易、
+调仓、权重、净值、标注与自定义序列共用同一表示。**上限**：合法 codes ≤32、`ohlcv_*.csv` ≤64、每 symbol
+20,000 根 bar 且总计 200,000、5,000 笔交易、500 次调仓、80 个指标键、单个 artifact ≤8 MB、quality note
+≤40 条（交易/调仓超限时排序后保留最新的 5,000 笔 / 500 次）；`chart_spec.json` ≤128 KB（指标 8 / 标注 40 / series 3）。run key 限 ≤240 字符、≤6 段（详见
+`src/lib/chart/run-key.ts`）。
 
 **诊断视图**：回撤区间按 upstream tearsheet 的 running-peak 语义计算（峰值/谷底/恢复、深度、
 peak→trough 与 trough→recovery 日历天数），按深度排序取前 6；这些区间作为半透明竖带画在价格、
 净值、回撤三个 pane 上（lightweight-charts 自定义 primitive，媒体坐标，随缩放/主题重绘）。
-点击区间行把图表缩放到该段（选中区域加深，`重置缩放` 恢复区间选择器）；调仓记录展示最近 20 次的
-买入/卖出/主要权重变化；指标来源表列出每个指标的 kind/source/行号证据，识别到但只有库默认参数的
-指标（RSI/MACD/KDJ/BOLL/ATR）标为“参考”。
+点击区间行（或键盘 Enter/Space）把图表缩放到该段（选中区域加深，details 内的 `重置缩放` 按钮恢复）；
+调仓记录展示最近 20 次的买入/卖出/主要权重变化；交易明细标题显示 `交易明细（最近 60 / 共 N）`，缺失
+收益显示 `—`；指标来源表列出每个指标的 kind/source/行号证据，识别到但只有库默认参数的指标
+（RSI/MACD/KDJ/BOLL/ATR）标为“参考”。
 
 **指标与声明**：VT 不导出指标序列，`src/lib/chart/spec.ts` 从 `code/signal_engine.py` 识别
 pandas 惯用法（`rolling(N).mean()/std()`、`x / x.shift(N)`、`pct_change`、`ewm(span=N)`、常见常量/
@@ -146,11 +172,14 @@ dict/`self.*` 参数、跨行调用）与 RSI/MACD/KDJ/BOLL/ATR 标识符；每�
 未识别时退回 MA5/MA20 并标注"默认参考线"。**只读文本、不影响回测**。
 
 `src/lib/chart/declaration.ts` 读取 run 根目录的可选 `chart_spec.json`（agent 通过 VT `write_file`
-写入）：`indicators` 出现时替代 L1（空数组 = 明确不画），`source` 支持基础序列与
-`zscore_cumsum` recipe；`annotations.ts` 校验 line/box/point 的 symbol/time/price 并归一化；
-`series.ts` 只接受白名单 recipe，由 host 从 OHLCV 重算点（不接收手写数据）。非法条目逐条跳过并
-写 quality note，文件整体不可用时回退 L1；`CHART_INDICATORS` 源码字面量作为兼容路径保留。
-图表已内置的权重/净值/回撤/交易/调仓不再通过 sidecar 重复声明。
+写入；≤128 KB）：`indicators` 出现时替代 L1（空数组 = 明确不画），最多 8 条，`source` 支持基础序列与
+`zscore_cumsum` recipe，`params` 按 kind 白名单/范围/整数校验（`boll.width` (0, 10]；`macd` 1–500 整数；
+`kdj` 1–500 整数；固定输入 kind 忽略 `source`），非法条目整条跳过并写 warning；`annotations.ts` 校验
+line/box/point 的 symbol/time/price 并归一化（时间须匹配 bar，价格允许 low/high 区间 1% 跨度容差），
+最多 40 条；`series.ts` 只接受白名单 recipe，由 host 从 OHLCV 重算点（不接收手写数据），最多 3 条。
+超限截断与非法条目都会进入 quality note；文件整体不可用时回退 L1；`CHART_INDICATORS` 源码字面量作为
+兼容路径保留。日内 run 里无法匹配 bar 的标注/交易/调仓会被跳过并记 note。图表已内置的权重/净值/回撤/
+交易/调仓不再通过 sidecar 重复声明。详细参数/上限见 [`backtest-workflow.md`](backtest-workflow.md) §5.1。
 
 
 ## 4. 命令与生命周期
@@ -229,7 +258,7 @@ dict/`self.*` 参数、跨行调用）与 RSI/MACD/KDJ/BOLL/ATR 标识符；每�
   "workDir": "<dsh/work>",
   "env": { "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8", "VIBE_TRADING_HOME": "<vibeHome>" },
   "detectedKeys": ["DEEPSEEK_API_KEY", "..."],
-  "checks": { "workerHandshake": { "ok": true, "toolCount": 82, "at": "..." } }
+  "checks": { "workerHandshake": { "ok": true, "toolCount": 127, "at": "..." } }
 }
 ```
 
@@ -244,7 +273,7 @@ dict/`self.*` 参数、跨行调用）与 RSI/MACD/KDJ/BOLL/ATR 标识符；每�
       identityGate: true
       figuresGate: true
       maxRevisions: 2
-      onFailure: disclose
+      onFailure: panel
       ignoreRules: { urls: true, paths: true, code: true, versions: true, dates: true, sections: true, ids: true, extra: [] }
     skills: { mode: short, loadLimitChars: 10000 }
     worker: { idleMinutes: 30, defaultTimeoutMs: 120000, longTimeoutMs: 1860000 }
@@ -434,17 +463,32 @@ src/
 │  ├─ worker.ts          # Python worker 进程 + JSON-RPC 客户端 + full_path 透传
 │  ├─ gateway.ts         # vt_load_tools / vt_call / vt_list_skills / vt_load_skill
 │  ├─ activate.ts        # 每会话注册/撤销（agent.ctx 作用域）
+│  ├─ activation-intent.ts # 自动恢复：从会话日志折叠 /vibe-trading on|off 意图
 │  ├─ prompt.ts          # 提示词组装（纯函数）
 │  ├─ figures-tool.ts    # report_figures：声明 + draft 提前校验（DSH 适配）
-│  └─ verify.ts          # 数字核实门禁（identity / figures / 修正 / 兜底）
+│  ├─ verify.ts          # 数字核实门禁（identity / figures / 修正 / 兜底）
+│  ├─ vibe-state.ts      # 会话投影 vibeTrading（激活状态 + 回测卡片数据，stateVersion 6）
+│  ├─ gate-record.ts     # 门禁面板的 ignorable 插件记录桥（dsh-session-store → dsh-session）
+│  ├─ surface.ts         # 激活时比对实时工具面与 toolsets.json 快照
+│  ├─ tool-output.ts     # 工具结果文本格式化/截断提示
+│  └─ chart/             # 回测图表 host 侧：run key/产物解析/时间归一化/指标推断/chart_spec/route
 └─ types 内联在各模块
 
-dist/                    # tsc 输出（package.json main/exports 指向这里）
-tests/*.test.mjs         # node:test，import dist/
+client/                  # 客户端半源码（TSX）；esbuild 打包为 dist/client.js
+├─ index.tsx             # 入口：状态芯片 / turnTail 门禁面板 / 双 config seat 表单
+├─ constants.ts          # PLUGIN_ID / CONFIG_ENTRY_ID / 投影 key / tab id
+├─ host.d.ts             # 宿主客户端边界类型
+└─ backtest/             # 回测卡片、右栏 tab、payload 校验、图表/标注/回撤带/样式
+
+dist/                    # 构建产物（git-ignored）：tsc 的 dist/index.js + dist/lib/**，
+                         # 以及 esbuild 的 dist/client.js + .map（package.json main/exports 指向这里）
+tests/*.test.mjs         # node:test，import dist/；fixtures/chart-* 为图表回归夹具
 ```
 
-类型检查用最新稳定版 **TypeScript 7.0.2**，`tsconfig.json` 开 `strict` + `noImplicitAny`（0 error）。构建与校验：`pnpm typecheck` → `pnpm build` → `node tests/run-all.mjs` → `node scripts/validate/check_manifest.mjs`
-→ `python scripts/validate/check_worker.py` / `check_grounding.py`。
+类型检查用最新稳定版 **TypeScript 7.0.2**：宿主半 `tsconfig.json` 开 `strict` + `noImplicitAny`（0 error）；
+客户端半 `tsconfig.client.json` 开 `strict`、`noImplicitAny: false`（React/宿主边界使用 `any`），同样要求 0 error。
+构建与校验：`pnpm typecheck` → `pnpm build` → `node tests/run-all.mjs` → `node scripts/validate/check_manifest.mjs`
+→ `pnpm check:worker` / `pnpm check:grounding`（经 `scripts/validate/py.mjs` 选 Python；`check:worker` 需外网）。
 
 ## 12. 失败模式与降级
 
@@ -482,5 +526,6 @@ tests/*.test.mjs         # node:test，import dist/
 | 本文件 | 设计事实：边界、架构、命令、初始化、worker、工具、技能、提示词、沙箱、预算、失败模式 |
 | [`number-verification.md`](number-verification.md) | 数字核实三层机制与展示层 |
 | [`data-sources.md`](data-sources.md) | 行情数据来源、失败原因与用户侧配置 |
+| [`backtest-workflow.md`](backtest-workflow.md) | 回测 run 结构、`config.json` 参数、`signal_engine.py` 契约、图表数据来源与 `chart_spec.json` 上限 |
 | [`development.md`](development.md) | 本地环境、校验、真机验收、真实会话测试、场景矩阵、发版 |
 | [`postmortems/install-hang.md`](postmortems/install-hang.md) | 安装挂起事故复盘与回归防线 |

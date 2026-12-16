@@ -37,3 +37,26 @@ test('column helpers find timestamp and numeric columns', () => {
   assert.deepEqual(numberColumn(table, 'open'), [10, null])
   assert.deepEqual(numberColumn(table, 'missing'), [])
 })
+
+test('malformed input and edge documents are handled without leaking raw exceptions', () => {
+  assert.throws(() => parseCsv(123), /expected text/)
+  assert.deepEqual(parseCsv(''), { header: [], rows: [] })
+  assert.deepEqual(parseCsv('a,b\n'), { header: ['a', 'b'], rows: [] })
+  // A single column without a trailing newline still yields one row.
+  assert.deepEqual(parseCsv('x\n1'), { header: ['x'], rows: [['1']] })
+  // Quoted newlines stay inside the field.
+  const embedded = parseCsv('a,b\n"line1\nline2",2\n')
+  assert.deepEqual(embedded.rows, [['line1\nline2', '2']])
+  // A quote in the middle of an unquoted field is kept literally.
+  assert.deepEqual(parseCsv('a\nhe said "hi"\n').rows, [['he said "hi"']])
+
+  // Non-finite numeric cells become null (never NaN/Infinity in the payload).
+  assert.equal(toNumber('Infinity'), null)
+  assert.equal(toNumber('-Infinity'), null)
+  assert.equal(toNumber('NaN'), null)
+  assert.equal(toNumber('1e3'), 1000)
+
+  // Without a known timestamp header the first column is used as time.
+  const fallback = parseCsv('when,close\n2024-01-02,11\n')
+  assert.deepEqual(timeColumn(fallback), ['2024-01-02'])
+})

@@ -327,8 +327,10 @@ def _plugin_skills() -> list:
 
     root = REPO_ROOT / "skills"
     if not root.is_dir():
+        _log(f"plugin skills warning: {root} is missing; the chart skill is unavailable")
         return []
     skills: list = []
+    seen: set[str] = set()
     for directory in sorted(root.iterdir()):
         if not directory.is_dir():
             continue
@@ -338,11 +340,15 @@ def _plugin_skills() -> list:
         try:
             meta, body = parse_frontmatter(skill_file.read_text(encoding="utf-8"))
         except Exception:  # noqa: BLE001 - a broken optional skill must not block startup
-            _log(f"plugin skill skipped: {skill_file}")
+            _log(f"plugin skills warning: skipped unreadable skill {skill_file}")
             continue
         name = str(meta.get("name") or directory.name).strip()
         if not name:
             continue
+        if name in seen:
+            _log(f"plugin skills warning: duplicate plugin skill {name!r} at {skill_file}; first one wins")
+            continue
+        seen.add(name)
         skills.append(
             Skill(
                 name=name,
@@ -356,6 +362,17 @@ def _plugin_skills() -> list:
     return skills
 
 
+def _is_plugin_skill(skill) -> bool:
+    """Whether a loaded skill came from this plugin's packaged ``skills/``."""
+    directory = getattr(skill, "dir_path", None)
+    if directory is None:
+        return False
+    try:
+        return Path(directory).resolve().is_relative_to((REPO_ROOT / "skills").resolve())
+    except (OSError, ValueError):
+        return False
+
+
 def _skills_loader():
     """Return the shared SkillsLoader, importing it on first use."""
     global _SKILLS_LOADER
@@ -363,28 +380,75 @@ def _skills_loader():
         t0 = time.perf_counter()
         from src.agent.skills import SkillsLoader
 
-        _SKILLS_LOADER = SkillsLoader()
+        loader = SkillsLoader()
         try:
-            existing = {skill.name for skill in _SKILLS_LOADER.skills}
-            extra = [skill for skill in _plugin_skills() if skill.name not in existing]
-            # Insert first so the chart skill is easy to find; VT's own order is
-            # preserved for every other entry.
-            _SKILLS_LOADER.skills[:0] = extra
+            plugin = _plugin_skills()
+            plugin_names = {skill.name for skill in plugin}
+            overridden: list[str] = []
+            retained = []
+            for skill in loader.skills:
+                if skill.name in plugin_names:
+                    overridden.append(skill.name)
+                    continue
+                retained.append(skill)
+            if overridden:
+                # The plugin's skill is the one that documents this deployment's
+                # chart sidecar, so it wins over a same-name installed skill.
+                _log(
+                    "plugin skills override same-name installed skills: "
+                    + ", ".join(sorted(set(overridden)))
+                )
+            # Plugin skills first so they are easy to find; VT's own order is
+            # preserved for every other entry. Names stay unique because the
+            # overridden copies were dropped above.
+            loader.skills[:] = plugin + retained
         except Exception:  # noqa: BLE001 - optional extension, never fatal
-            _log(f"plugin skills unavailable: {traceback.format_exc()}")
-        _log(f"skills loaded: {len(_SKILLS_LOADER.skills)} in {time.perf_counter() - t0:.2f}s")
+            _log(f"plugin skills warning: injection failed: {traceback.format_exc()}")
+        _SKILLS_LOADER = loader
+        _log(f"skills loaded: {len(loader.skills)} in {time.perf_counter() - t0:.2f}s")
     return _SKILLS_LOADER
 
 
 def _attach_plugin_skills(registry) -> None:
-    """Point VT's ``load_skill`` tool at the loader that includes our skills."""
+    """Point VT's ``load_skill`` tool at the loader that includes our skills.
+
+    ``LoadSkillTool`` builds its own ``SkillsLoader`` inside the registry, so
+    the plugin injects the shared loader and verifies the injection stuck;
+    otherwise ``load_skill`` / ``skills/load`` would see only bundled skills
+    while ``skills/list`` advertised the plugin one.
+    """
     try:
         loader = _skills_loader()
+        plugin_names = [skill.name for skill in loader.skills if _is_plugin_skill(skill)]
         tool = registry.get("load_skill")
-        if tool is not None and hasattr(tool, "_loader"):
-            tool._loader = loader
+        if tool is None:
+            _log("plugin skills warning: load_skill tool is missing; plugin skills cannot be loaded")
+            return
+        if not hasattr(tool, "_loader"):
+            _log("plugin skills warning: load_skill exposes no _loader; plugin skills cannot be loaded")
+            return
+        tool._loader = loader
+        attached = getattr(tool, "_loader", None)
+        if attached is not loader:
+            _log("plugin skills warning: load_skill._loader injection did not stick")
+            return
+        unavailable = []
+        for name in plugin_names:
+            content = attached.get_content(name)
+            if not isinstance(content, str) or not content.strip() or content.startswith("Error:"):
+                unavailable.append(name)
+        if unavailable:
+            _log(
+                "plugin skills warning: load_skill cannot read plugin skills: "
+                + ", ".join(unavailable)
+            )
+            return
+        if plugin_names:
+            _log(f"plugin skills attached to load_skill: {', '.join(plugin_names)}")
+        else:
+            _log("plugin skills: no packaged skills found; load_skill uses installed skills only")
     except Exception:  # noqa: BLE001 - tool surface still works without the extension
-        _log(f"plugin skill loader injection failed: {traceback.format_exc()}")
+        _log(f"plugin skills warning: load_skill injection failed: {traceback.format_exc()}")
 
 
 def _truncator():

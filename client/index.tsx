@@ -387,14 +387,37 @@ function WarningTriangle() {
   )
 }
 
-/** Human labels for the gate's machine reason codes; the raw code stays in the cell title. */
+/**
+ * Human labels for the gate's machine reason codes; the raw code stays in the
+ * cell title. The gate reports concrete causes in `reason` (see
+ * `worker/grounding_adapter.py` `_issue_detail`), falling back to the legacy
+ * `code` values; unknown strings stay verbatim.
+ */
 const REASON_LABELS = {
+  // Legacy codes (older gate payloads, and the fallback when `reason` is absent).
   numeric_claim_unavailable: '无可用证据',
   figure_undeclared: '未声明依据',
   value_mismatch: '数值不符',
   derivation_result_mismatch: '推导结果不符',
   identity_mismatch: '身份/口径不符',
   symbol_mismatch: '标的代码不符',
+  // Concrete ref/value reasons.
+  not_in_referenced_call: '引用未包含该数值',
+  unknown_call_id: '引用调用不存在',
+  ambiguous_field_ref: '字段归属不唯一',
+  field_ref_needs_call_id: '需写明调用 ID',
+  tail_risk_needs_field_ref: '需写明风险字段',
+  no_evidence: '无匹配证据',
+  undeclared: '未声明来源',
+  symbol_not_surfaced: '未写明标的',
+  source_not_surfaced: '未写明数据源',
+  currency_not_surfaced: '未写明币种',
+  data_source_not_surfaced: '未写明数据源与币种',
+  citation_not_visible: '引用未出现在正文',
+  operand_not_observed: '公式操作数未观测',
+  additive_operand_not_observed: '加减项未观测',
+  formula_not_anchored: '推导缺少公式',
+  unparseable_declaration: '声明格式错误',
 }
 
 function reasonLabel(code) {

@@ -4,8 +4,9 @@
 Spawns the worker with the project venv's python and walks the whole protocol:
 ping (startup timing), tools/list (count + schema size), two real read-only data
 calls, the lenient-JSON-argument path, an unknown-tool negative test, the skills
-API (list, small skill, >8k-char skill with outline/offset/section), a
-concurrency check that proves a long tool does not block a ping, and shutdown.
+API (list, plugin chart skill, small skill, >8k-char skill with
+outline/offset/section), a concurrency check that proves a long tool does not
+block a ping, and shutdown.
 
 Every step prints PASS/FAIL; the process exits non-zero if any step fails and
 writes a machine-readable summary next to this file (worker-check.json).
@@ -747,6 +748,26 @@ def main(argv: list[str] | None = None) -> int:
             "plugin chart skill listed",
             "vibe-trading-chart" in skill_names,
             f"count={len(skill_names)} chart={'yes' if 'vibe-trading-chart' in skill_names else 'no'}",
+        )
+        # The plugin skill must load through VT's load_skill tool, not merely be
+        # listed: this proves the plugin loader was injected into the tool.
+        t0 = time.perf_counter()
+        chart_loaded = client.request(
+            "skills/load", {"name": "vibe-trading-chart"}, timeout=args.timeout
+        )
+        elapsed = time.perf_counter() - t0
+        chart_res = chart_loaded.get("result") or {}
+        chart_payload = chart_res.get("json") or {}
+        chart_content = str(chart_payload.get("content") or "")
+        report.check(
+            "skills/load plugin chart skill",
+            not chart_loaded.get("error")
+            and chart_payload.get("status") == "ok"
+            and bool(chart_content)
+            and "chart_spec.json" in chart_content,
+            f"mode={chart_payload.get('mode')} complete={chart_payload.get('complete')} "
+            f"chars={chart_payload.get('total_chars')} content_chars={len(chart_content)}",
+            elapsed,
         )
         summary["skill_count"] = body.get("count")
         summary["largest_skill"] = (

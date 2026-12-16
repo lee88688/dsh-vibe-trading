@@ -22,12 +22,25 @@ export const CHART_RUN_PARAM = 'run'
 /** Resource address scheme for the right-Sidebar tab. */
 export const CHART_RESOURCE_TYPE = 'vibe-trading-backtest'
 
-/** One OHLCV bar: `[date, open, high, low, close, volume]`. */
-export type ChartBar = [string, number, number, number, number, number]
+/**
+ * Canonical chart time shared by every time-bearing field in the payload.
+ *
+ * - Daily runs (all bars are `YYYY-MM-DD`, or carry a midnight time with at
+ *   most one bar per day): `YYYY-MM-DD` string.
+ * - Intraday runs (any bar has a clock time / timezone offset, or one day has
+ *   more than one bar): UTC epoch **seconds** as a number.
+ *
+ * Bars, equity, weights, trades, rebalances and annotations all use the same
+ * representation, so the client can align them by identity without guessing.
+ */
+export type ChartTime = string | number
+
+/** One OHLCV bar: `[time, open, high, low, close, volume]`. */
+export type ChartBar = [ChartTime, number, number, number, number, number]
 
 /** One executed trade (entry and exit rows from `artifacts/trades.csv`). */
 export interface ChartTrade {
-  time: string
+  time: ChartTime
   code: string
   side: 'buy' | 'sell'
   price: number | null
@@ -41,7 +54,7 @@ export interface ChartTrade {
 
 /** A rebalance event from `artifacts/rebalance_notes.json`. */
 export interface ChartRebalance {
-  date: string
+  date: ChartTime
   turnover: number | null
   entries: Array<{ code: string; weight: number }>
   exits: Array<{ code: string; weight: number }>
@@ -51,14 +64,14 @@ export interface ChartRebalance {
 
 /** Per-date target/actual weights, aligned by the artifact row order. */
 export interface ChartWeights {
-  dates: string[]
+  dates: ChartTime[]
   actual: Record<string, number[]>
   target: Record<string, number[]>
 }
 
 /** Portfolio series; every array has the same length as `dates`. */
 export interface ChartEquity {
-  dates: string[]
+  dates: ChartTime[]
   equity: number[]
   drawdown: number[]
   benchmark: Array<number | null>
@@ -78,7 +91,7 @@ export type ChartIndicatorInput =
 
 /** Indicator the strategy appears to use, inferred from `code/signal_engine.py`. */
 export interface ChartIndicator {
-  /** Stable id (`kind:window`), used for toggles. */
+  /** Stable id including the effective window/params (`ma:20`, `boll:20:width2`, `macd:12-26-9`), used for toggles. */
   id: string
   kind:
     | 'ma'
@@ -129,7 +142,7 @@ export type ChartAnnotationLineStyle = 'solid' | 'dashed' | 'dotted'
 
 /** One time/price anchor on a symbol's price pane. */
 export interface ChartAnchor {
-  time: string
+  time: ChartTime
   price: number
 }
 
@@ -146,7 +159,7 @@ export interface ChartLineAnnotation extends ChartAnnotationBase {
   type: 'line'
   mode: 'horizontal' | 'vertical' | 'segment'
   price?: number
-  time?: string
+  time?: ChartTime
   from?: ChartAnchor
   to?: ChartAnchor
   extend?: 'none' | 'right'
@@ -162,7 +175,7 @@ export interface ChartBoxAnnotation extends ChartAnnotationBase {
 /** A single event marker: arrow, dot, square, or a text label. */
 export interface ChartPointAnnotation extends ChartAnnotationBase {
   type: 'point'
-  time: string
+  time: ChartTime
   price: number
   icon?: 'arrowUp' | 'arrowDown' | 'circle' | 'square' | 'none'
 }
@@ -172,7 +185,7 @@ export type ChartAnnotation = ChartLineAnnotation | ChartBoxAnnotation | ChartPo
 
 /** One point of a host-recomputed custom series. */
 export interface ChartSeriesPoint {
-  time: string
+  time: ChartTime
   value: number
 }
 

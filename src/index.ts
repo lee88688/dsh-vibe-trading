@@ -572,21 +572,47 @@ export async function apply(ctx: PluginContext, pluginConfig: PluginConfig = {})
   // is the carrier-neutral exact Fetch route (Web HTTP carrier, Desktop shell
   // carrier), so one route serves both surfaces; headless/CLI profiles have no
   // browser connection and simply skip it. A failure never affects activation.
-  const chartRunsRoot = resolveRunsRoot(pluginConfig, env)
+  // Chart data shares the worker's runs root: merge the install facts from
+  // config.json with the live profile settings (same as activation does) and
+  // resolve `workDir` / `worker.runtimeHome` the way the worker does. The chart
+  // route must never disagree with the worker about where runs live.
+  const { config: rawChartConfig } = await readConfig(env)
+  const chartConfig = liveConfig(effectiveConfig(rawChartConfig, env), settings)
+  const chartRunsRoot = resolveRunsRoot(chartConfig, env)
+  // `worker.allowedRunRoots` is the worker's read allow-list, not the chart
+  // root; a custom list that drops `<runtimeHome>/runs` would otherwise leave
+  // the mismatch invisible (runs exist, but the chart route serves 404s).
+  // Warn once without changing behaviour or the route's root.
+  const allowedRunRoots = String(chartConfig?.worker?.allowedRunRoots ?? '')
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry !== '')
+  if (allowedRunRoots.length > 0 && !allowedRunRoots.some((root) => path.resolve(root) === chartRunsRoot)) {
+    pluginLogNow(
+      `warn: worker.allowedRunRoots does not include chart runs root ${chartRunsRoot} (${allowedRunRoots.join(', ')}); custom roots are not served by the chart route`,
+      env,
+    )
+  }
+  // The worker's cwd is `workDir(env)`; relative run_dir values from the model
+  // resolve against it in the projection.
+  const chartCwd = workDir(env)
   try {
     const requested = registerChartRoute(ctx, {
       runsRoot: chartRunsRoot,
       log: (line) => pluginLogNow(`apply: ${line}`, env),
     })
-    pluginLogNow(`apply: chart route ${requested ? 'requested' : 'unavailable'} (runs=${chartRunsRoot})`, env)
+    pluginLogNow(
+      `apply: chart route ${requested ? 'registration requested' : 'skipped (connection inject unavailable)'} (runs=${chartRunsRoot})`,
+      env,
+    )
   } catch (error: any) {
     pluginLogNow(`apply: chart route registration failed: ${error?.message ?? error}`, env)
   }
 
   // The same projection powers the composer chip, the gate footer, and (from
-  // stateVersion 5) the per-turn backtest links; its `runsRoot` turns an
-  // absolute run_dir into the chart route's root-relative key.
-  void registerVibeProjection(ctx, { runsRoot: chartRunsRoot }).then((handle) => {
+  // stateVersion 6) the per-turn backtest cards; `runsRoot`/`cwd` turn an
+  // absolute or relative run_dir into the chart route's root-relative key.
+  void registerVibeProjection(ctx, { runsRoot: chartRunsRoot, cwd: chartCwd }).then((handle) => {
     pluginLogNow(handle ? 'apply: vibeTrading projection registered' : 'apply: vibeTrading projection unavailable', env)
   })
 

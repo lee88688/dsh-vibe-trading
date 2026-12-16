@@ -52,6 +52,10 @@ directory outside the workspace.
 ```
 
 All three top-level arrays are optional. `schema` must be `1` when present.
+Limits: at most **8 indicators**, **40 annotations** and **3 series** per run.
+Entries beyond a limit are truncated and reported as chart warnings (quality
+notes); an invalid entry is skipped with a warning so one typo cannot hide the
+rest. The backtest result itself is never affected.
 
 ## Indicators
 
@@ -59,17 +63,32 @@ Supported `kind` values:
 
 `ma`, `ema`, `boll`, `macd`, `rsi`, `kdj`, `atr`, `momentum`, `volatility`.
 
+- At most 8 indicators; extra entries are ignored and noted in the quality notes.
 - `window`: integer 1–500; defaults are 20 for ma/ema/boll/volatility, 14 for
   rsi/atr, 9 for kdj/momentum.
-- `params`: optional numeric overrides, e.g. macd `{"fast":12,"slow":26,"signal":9}`,
-  boll `{"width":2}`, kdj `{"n":9,"k":3,"d":3}`.
+- `params`: optional overrides, valid only for the keys below (integers unless
+  noted); an unknown key or an out-of-range/non-integer value makes the whole
+  entry invalid — it is skipped and reported as a chart warning:
+  - `macd`: `fast`, `slow`, `signal` — integers 1–500, defaults 12 / 26 / 9.
+  - `kdj`: `n`, `k`, `d` — integers 1–500; `n` defaults to `window` (9),
+    `k`/`d` default 3.
+  - `boll`: `width` — finite number, 0 < width ≤ 10, default 2.
+  - `ma`, `ema`, `rsi`, `atr`, `momentum`, `volatility`: no valid `params`;
+    use `window` instead. A non-empty `params` object is invalid for these kinds.
 - `source`: optional input for `ma`, `ema`, `boll`, `momentum`, `volatility`:
   - `"close"` (default), `"open"`, `"high"`, `"low"`, `"volume"`, `"returns"`;
   - or `{"recipe": "zscore_cumsum", "window": N}`.
-  Fixed-input kinds (`rsi`, `macd`, `kdj`, `atr`) ignore `source`.
-- `label`: optional display name (≤40 chars).
+  An unrecognized `source` value on these kinds skips the entry with a quality
+  note.
+  Fixed-input kinds (`rsi`, `macd`, `kdj`, `atr`) have no `source` input:
+  `source` is ignored for them even if written (it is not an error).
+- `label`: optional display name (≤40 chars). When omitted, the host labels the
+  indicator from its effective parameters, e.g. `MA20`, `EMA20`, `BOLL(20,2)`,
+  `MACD(12,26,9)`, `KDJ(9,3,3)`, `RSI14`, `ATR14`, `动量9`, `波动率20`; a custom
+  source adds a suffix such as `·open` or `·z(20)`.
 - `pane` is automatic: `ma`/`ema`/`boll` on close overlay the price pane; every
-  other combination gets its own sub-pane. Do not try to force a pane.
+  other combination gets its own sub-pane. Do not try to force a pane (a
+  `pane` field in the spec is ignored).
 - Declare only indicators the strategy actually uses, with the strategy's real
   parameters. Do not add reference indicators just to fill space.
 - If `indicators` is omitted, the chart falls back to source inference. An empty
@@ -83,6 +102,9 @@ entry per symbol — there is no `all` value.
 
 Shared optional fields: `label` (≤60 chars), `tone`
 (`accent|warn|success|muted`), `lineStyle` (`solid|dashed|dotted`), `width` (`1|2`).
+Invalid style values are **not** fatal: `tone` falls back to `accent` (lines and
+points) or `muted` (boxes), `lineStyle` to `solid`, `width` to `1`, `icon` to
+`circle`, and `extend` to `none`. Over-long labels are truncated.
 
 ### `line`
 
@@ -102,9 +124,19 @@ Shared optional fields: `label` (≤60 chars), `tone`
 `time`, `price`, optional `icon`: `arrowUp|arrowDown|circle|square|none`.
 `none` renders only the label.
 
-Validation: times must be bar dates of that symbol; prices must be within the
-run's low/high range; at most 40 annotations per run. Invalid entries are
-skipped and shown as a quality note, so keep drawings few and meaningful.
+Validation:
+
+- `time` must match a bar time of that symbol: a daily run uses bar dates
+  (`YYYY-MM-DD`); an intraday run also accepts the bar's timestamp/UTC epoch
+  seconds, and a date-only value maps to that day's first bar. A `line`
+  segment's two endpoints may not be identical.
+- `price` must be within the run's low/high range, with a **1% tolerance** of
+  the symbol's bar range (a price may sit slightly outside the range by up to
+  1% of `high − low`).
+- At most 40 annotations per run; extra entries are ignored and noted.
+- An invalid `type`, unknown/missing `symbol`, unrecognized `mode`, or invalid
+  time/price/geometry skips that entry and adds a quality note. Keep drawings
+  few and meaningful.
 
 ## Derived series
 
@@ -124,7 +156,10 @@ z = (r / sigma).fillna(0).cumsum()
 ```
 
 Use it only when the strategy's own derived series matches this formula.
-`window` is required (1–500). At most 3 series per run; each gets its own pane.
+`window` is required (integer 1–500). At most 3 series per run; extra entries
+are ignored and noted, each accepted series gets its own pane, and an invalid
+entry is skipped with a quality note. `id` defaults to a recipe-based name and
+is capped at 80 chars; `label` is capped at 40 chars.
 Do **not** put raw point data, CSV paths, scripts, or arbitrary formulas in the
 spec — that path is deliberately unsupported.
 
@@ -133,9 +168,24 @@ spec — that path is deliberately unsupported.
 - Values inside `chart_spec.json` do **not** need `report_figures` evidence refs:
   the file is presentation data, not an answer figure.
 - When the final answer quotes backtest metrics (return, drawdown, Sharpe, final
-  value), declare them with `report_figures`; a backtest metric's ref may be the
-  run directory or the backtest result's `[tool_call_id: call-xxxxxxxx]` (for
-  example `call-xxxxxxxx::summary.metrics.final_value`).
+  value), declare them with `report_figures`:
+  - **Summary metrics** (`summary.metrics.*`): ref = the run directory (`rp`,
+    `rp::sharpe`, `rp::metrics.final_value`) or the backtest result's
+    `[tool_call_id: call-xxxxxxxx]` (e.g.
+    `call-xxxxxxxx::summary.metrics.final_value`). If a run-directory ref is not
+    accepted, re-declare with the call-id form.
+  - **Artifact values** (weights in `target_positions.csv`, trades,
+    `risk_xray.json` fields such as `var_95`): first read the run with
+    `read_run_artifact`, then use the artifact ref
+    (`rp/artifacts/target_positions.csv`, `rp::target_positions.csv`,
+    `rp::var_95`, `rp::TEST.SH` for a table column). A JSON artifact field
+    (`risk_xray.json`, `run_card.json`) may also use the `read_run_artifact`
+    result's `[tool_call_id]` plus the field name (e.g. `call-yyyyyyyy::var_95`);
+    table cells are grounded by the artifact ref.
+  - The run directory echoed by the backtest result is usually absolute; use
+    the returned path verbatim. A run name, full path, or `~`/working-directory
+    relative path is accepted; when a short name or `run_id` matches more than
+    one run, write the full run directory path.
 - After writing `chart_spec.json`, stop chart work. Do not open plugin source or
   generate PNGs just to verify the chart; the Web chart tab is the verification.
 

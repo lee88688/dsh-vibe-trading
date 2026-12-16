@@ -236,3 +236,73 @@ test('worker tool results stay real text (await formatToolResult) and carry the 
   assert.match(text, /\[tool_call_id: call-[0-9a-f]{8}\]/)
   assert.ok(!text.includes('[object Promise]'), 'tool result must not interpolate the format promise')
 })
+
+test('a successful backtest result carries the chart hint before the call-id footer', async () => {
+  const env = await tempEnv()
+  const agent = fakeAgent()
+  const sessions = createSessionRegistry()
+  // A run dir whose strategy uses an indicator but has no chart_spec.json.
+  const runDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'vt-act-run-'))
+  await fsp.mkdir(path.join(runDir, 'code'), { recursive: true })
+  await fsp.writeFile(
+    path.join(runDir, 'code/signal_engine.py'),
+    'class SignalEngine:\n    def generate(self, data_map):\n        return {k: v["close"].rolling(5).mean() for k, v in data_map.items()}\n',
+  )
+  try {
+    const worker = {
+      async request(method) {
+        if (method === 'tools/list') return { tools: TOOLS, count: TOOLS.length }
+        if (method === 'tools/call') return { text: '{"status":"ok"}', isError: false }
+        return {}
+      },
+    }
+    const grounding = {
+      enabled: true,
+      async beforeCall() {
+        return { allowed: true }
+      },
+      async afterResult() {},
+    }
+    await activate({
+      agent,
+      cfg: {},
+      worker,
+      toolsets: TOOLSETS,
+      promptText: 'P',
+      grounding,
+      sessions,
+      env,
+    })
+    const definition = agent.registered.find((tool) => tool.name === 'backtest')
+    const text = await definition.execute({ run_dir: runDir })
+    const hintIndex = text.indexOf('[chart]')
+    const footerIndex = text.indexOf('[tool_call_id: call-')
+    assert.ok(hintIndex > 0, 'expected the chart hint in the backtest result')
+    assert.ok(footerIndex > hintIndex, 'chart hint must come before the call-id footer')
+    assert.ok(text.startsWith('{"status":"ok"}'))
+    // An error result never gets the advisory.
+    const errorWorker = {
+      async request(method) {
+        if (method === 'tools/list') return { tools: TOOLS, count: TOOLS.length }
+        if (method === 'tools/call') return { text: 'boom', isError: true }
+        return {}
+      },
+    }
+    const other = fakeAgent('agent-2')
+    await activate({
+      agent: other,
+      cfg: {},
+      worker: errorWorker,
+      toolsets: TOOLSETS,
+      promptText: 'P',
+      grounding,
+      sessions,
+      env,
+    })
+    const errorTool = other.registered.find((tool) => tool.name === 'backtest')
+    const errorText = await errorTool.execute({ run_dir: runDir })
+    assert.ok(!errorText.includes('[chart]'))
+  } finally {
+    await fsp.rm(runDir, { recursive: true, force: true })
+  }
+})

@@ -69,3 +69,28 @@ test('null/NaN equity points are skipped without corrupting the peak', () => {
   assert.equal(episodes[0].troughTime, '2024-01-03')
   assert.equal(episodes[0].recoveryTime, '2024-01-04')
 })
+
+test('unparseable times and non-finite equity never throw; spans become null', () => {
+  const episodes = computeTopDrawdowns(['not-a-date', 'also-bad'], [100, 90], 2)
+  assert.equal(episodes.length, 1)
+  assert.equal(episodes[0].peakToTroughDays, null)
+  assert.equal(episodes[0].troughToRecoveryDays, null)
+
+  const withNaN = computeTopDrawdowns(dates.slice(0, 4), [100, Number.NaN, 90, 100], 2)
+  assert.equal(withNaN.length, 1)
+  assert.equal(withNaN[0].troughTime, '2024-01-03')
+
+  assert.deepEqual(computeTopDrawdowns(dates, [100, 110], 0), [])
+  assert.deepEqual(computeTopDrawdowns(dates, [100, 110], -1), [])
+})
+
+test('numeric chart times work in drawdown zones, including unrecovered episodes', () => {
+  const epoch = (day) => Date.UTC(2024, 0, day) / 1000
+  const episodes = computeTopDrawdowns([epoch(1), epoch(2), epoch(3), epoch(4)], [100, 105, 103, 99], 3)
+  assert.equal(episodes.length, 1)
+  assert.equal(episodes[0].peakTime, epoch(2))
+  assert.equal(episodes[0].troughTime, epoch(4))
+  assert.equal(episodes[0].recoveryTime, null)
+  const zones = drawdownZones(episodes, epoch(5))
+  assert.deepEqual(zones, [{ startTime: epoch(2), endTime: epoch(5), rank: 1, depth: episodes[0].depth }])
+})

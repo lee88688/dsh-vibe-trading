@@ -1,5 +1,5 @@
 {
-  "note": "vt-parity-check baseline (2026-11-13). Update versions/counts only; scan.py compares these keys and reports BASE01 on drift.",
+  "note": "vt-parity-check baseline (2026-11-13, plugin 0.2.7). Historical values; update versions/counts only when re-baselining. skillCount=89 predates the plugin-owned vibe-trading-chart skill (D33): the worker now reports 90 (89 upstream + 1 plugin), which scan.py treats as an expected extra rather than SKILL01 drift.",
   "pluginVersion": "0.2.7",
   "vtVersion": "0.1.19",
   "vendorTag": "v0.1.19",

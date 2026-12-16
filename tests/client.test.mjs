@@ -406,6 +406,60 @@ test('gate footer lays the unverified figures out as a table', () => {
   assert.equal(reason.props.title, 'numeric_claim_unavailable')
 })
 
+test('gate footer maps concrete reason codes to labels and keeps unknown ones verbatim', () => {
+  const Gate = mount().registered.get(GATE_SLOT).component
+  // The gate reports concrete causes in `reason` (worker/grounding_adapter.py
+  // `_issue_detail`); legacy codes stay labelled too.
+  const labelled = [
+    ['not_in_referenced_call', '引用未包含该数值'],
+    ['unknown_call_id', '引用调用不存在'],
+    ['ambiguous_field_ref', '字段归属不唯一'],
+    ['field_ref_needs_call_id', '需写明调用 ID'],
+    ['tail_risk_needs_field_ref', '需写明风险字段'],
+    ['no_evidence', '无匹配证据'],
+    ['undeclared', '未声明来源'],
+    ['symbol_not_surfaced', '未写明标的'],
+    ['source_not_surfaced', '未写明数据源'],
+    ['currency_not_surfaced', '未写明币种'],
+    ['numeric_claim_unavailable', '无可用证据'],
+    ['figure_undeclared', '未声明依据'],
+    ['derivation_result_mismatch', '推导结果不符'],
+    ['identity_mismatch', '身份/口径不符'],
+    ['symbol_mismatch', '标的代码不符'],
+    ['value_mismatch', '数值不符'],
+  ]
+  const details = labelled.map(([reason], index) => ({
+    value: `v${index}`,
+    context: '上下文',
+    reason,
+  }))
+  details.push({ value: 'raw', context: '上下文', reason: 'brand_new_reason' })
+  const tree = Gate({
+    turn: { turn: 5 },
+    seq: 11,
+    openFile() {},
+    useProjection: () => ({ requested: 'on', gate: { '5': { unverified: details.length, details } } }),
+  })
+  const cells = []
+  const collect = (node) => {
+    if (node === null || typeof node !== 'object') return
+    if (node.props?.className === 'dvt-gate__reason') {
+      cells.push({ label: node.children[0], title: node.props.title })
+    }
+    for (const child of node.children ?? []) collect(child)
+  }
+  collect(tree)
+  assert.equal(cells.length, details.length)
+  for (const [index, [reason, label]] of labelled.entries()) {
+    assert.deepEqual(cells[index], { label, title: reason }, `${reason} is labelled`)
+  }
+  assert.deepEqual(
+    cells.at(-1),
+    { label: 'brand_new_reason', title: 'brand_new_reason' },
+    'unmapped reasons stay verbatim',
+  )
+})
+
 test('a long unverified value keeps the full text in the cell title', () => {
   const harness = mount()
   const Gate = harness.registered.get(GATE_SLOT).component
@@ -466,7 +520,8 @@ test('the backtest resource type, body and title are registered on the official 
   assert.equal(type.kind, TAB_KIND)
   assert.deepEqual([...type.patterns], ['dsh-resource://vibe-trading-backtest/**'])
   assert.equal(type.priority, 'extension')
-  assert.equal(type.title(`${RESOURCE}dir%2Frun-1`), '回测 · run-1')
+  assert.equal(type.title(`${RESOURCE}dir%2Frun-1`), '回测 · dir/run-1')
+  assert.equal(type.title(`${RESOURCE}session-1%2Falpha%2Frun-1`), '回测 · alpha/run-1')
 
   const body = registered.get(TAB_SLOT)
   assert.ok(body, 'the tab pane body is registered under the tab id')
@@ -475,6 +530,7 @@ test('the backtest resource type, body and title are registered on the official 
   assert.ok(title, 'the tab title is registered under the tab id')
   const rendered = title.component({ useTabInfo: () => ({ tab: { navigation: { address: `${RESOURCE}alpha` } } }) })
   assert.match(textOf(rendered), /回测 · alpha/)
+  assert.equal(rendered.props.title, 'alpha', 'the full run key stays in the tooltip')
 
   // The body without tab info reports the missing resource instead of fetching.
   const panel = body.component({})
@@ -515,7 +571,8 @@ test('the turnTail link renders once per folded backtest and opens the resource 
 
   // The registered inject face turns the click into the official openResource call.
   const face = entry.meta.inject()
-  assert.equal(face.openBacktest('dir/alpha'), true)
+  // The vm realm object is compared as plain JSON, like the options below.
+  assert.deepEqual(JSON.parse(JSON.stringify(face.openBacktest('dir/alpha'))), { ok: true })
   assert.equal(opened.length, 1)
   assert.equal(opened[0].address, `${RESOURCE}dir%2Falpha`)
   // The bundle runs in a vm realm: compare plain JSON, not cross-realm objects.
@@ -555,12 +612,17 @@ test('multiple runs expand into native-looking artifact rows', () => {
 
 test('the chart stylesheet ships tab, table and card classes', () => {
   const css = styleById(mount().document, BACKTEST_STYLE_ID).textContent
-  assert.match(css, /\.dvt-bt-chart\s*\{[^}]*min-height:\s*720px/)
+  assert.match(css, /\.dvt-bt-chart\s*\{[^}]*min-height:\s*688px/)
   assert.match(css, /\.dvt-bt-metrics\s*\{[^}]*grid-template-columns/)
   assert.match(css, /\.dvt-bt-card\s*\{[^}]*border-radius:\s*16px/)
   assert.match(css, /\.dvt-bt-card__header\s*\{[^}]*padding:\s*8px 10px/)
   assert.match(css, /\.dvt-bt-card__row/)
   assert.match(css, /\.dvt-bt-table\s*\{[^}]*border-collapse/)
+  // DSH theme tokens: the warning alias is `state-warn-primary`, not `warning`.
+  assert.match(css, /--dsw-alias-state-warn-primary/)
+  assert.doesNotMatch(css, /--dsw-alias-state-warning-primary/)
+  assert.match(css, /\.dvt-bt-chart-error\b/)
+  assert.match(css, /\.dvt-bt-ddrow:focus-visible\b/)
 })
 
 /* ------------------------------------------------------------------------- */

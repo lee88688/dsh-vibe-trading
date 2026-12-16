@@ -19,7 +19,7 @@
 - 五种 role（`src/agent/grounding/figures.py:38`）：
   | role | 含义 | 必须提供 |
   |---|---|---|
-  | `observed` | 工具返回值（如 PE），或回测输出 | `ref` = 工具名/调用 id/run 目录 |
+  | `observed` | 工具返回值（如 PE），或回测输出 | `ref` = 工具名/调用 id/run 目录/run 产物（artifact）ref；回测 summary 指标与产物值的写法见 [backtest-workflow.md](backtest-workflow.md) §5.1 |
   | `derived` | **对观测值做算术** | `note` = 公式；**所有操作数都必须是本 session 观测到的**；`ref` = 来源 |
   | `proposed` | 建议的价位（入场/止损/目标） | 必须落在观测价格区间内，或给公式 |
   | `cited` | 来自本 session 之外 | 同一句话+note 里注明来源 |

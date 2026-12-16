@@ -54,8 +54,27 @@ export async function chartSpecHint(runDir: unknown): Promise<string | null> {
   }
   const analyzed = analyzeStrategySource(strategy, { strategyFile: 'code/signal_engine.py' })
   if (analyzed.spec.mode === 'default' || analyzed.spec.indicators.length === 0) return null
+  const shown = typeof runDir === 'string' && runDir.trim() !== '' ? runDir.trim() : dir
   return clip(
-    `[chart] 该策略含指标，但 ${dir} 下没有 ${CHART_SPEC_FILE}；Web 图表将回退到源码推断。`
+    `[chart] 该策略含指标，但 ${shown} 下没有 ${CHART_SPEC_FILE}；Web 图表将回退到源码推断。`
       + ' 请先 vt_load_skill("vibe-trading-chart")，再用 vt_call("write_file") 写声明（不需要重跑回测）。',
   )
+}
+
+/**
+ * Append the chart advisory to a successful `backtest` tool result.
+ *
+ * Shared by the direct `backtest` core tool and the `vt_call("backtest", ...)`
+ * gateway path so a backtest invoked either way gets the same one-line hint
+ * before the call-id footer.
+ */
+export async function appendChartSpecHint(
+  toolName: string,
+  callArgs: any,
+  result: any,
+  text: string,
+): Promise<string> {
+  if (toolName !== 'backtest' || result?.isError === true) return text
+  const hint = await chartSpecHint(callArgs?.run_dir).catch(() => null)
+  return hint === null ? text : `${text}\n\n${hint}`
 }

@@ -268,4 +268,66 @@ client half (`dist/client.js`) and is not a runtime dependency of the host half.
    See the License for the specific language governing permissions and
    limitations under the License.
 
-``````
+```
+
+## fancy-canvas (bundled into `dist/client.js`)
+
+- Package: `fancy-canvas` 2.1.0 (TradingView)
+- Upstream: <https://github.com/tradingview/fancy-canvas>
+- Author metadata: `smakarov@tradingview.com`
+- License: MIT (reproduced below)
+
+`lightweight-charts` depends on `fancy-canvas` for canvas sizing and HiDPI rendering, so it is
+bundled into the client half (`dist/client.js`) as a transitive dependency and is not a runtime
+dependency of the host half. The npm tarball ships only `**/*.mjs`, `**/*.d.mts`, `**/*.js`, and
+`**/*.d.ts` and contains no standalone `LICENSE` file; its `package.json` declares
+`"license": "MIT"` and `"author": "smakarov@tradingview.com"` (and has no `repository` field).
+The notice below is the upstream repository's `LICENSE` file.
+
+```text
+Copyright (c) 2019 TradingView, Inc
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+## esbuild (build tool and runtime helpers)
+
+- Package: `esbuild` 0.28.2
+- Upstream: <https://github.com/evanw/esbuild>
+- License: MIT (reproduced below)
+- Copyright (c) 2020 Evan Wallace
+
+`esbuild` is a `devDependency` used by `scripts/dev/build-client.mjs` to produce
+`dist/client.js` and its source map. It is not installed at runtime and is not shipped in the
+npm package (`package.json` declares no runtime `dependencies`). Because the client bundle
+embeds esbuild's generated runtime helpers (for example `__defProp` and `__toCommonJS`), the
+MIT notice is reproduced here as well. Its optional platform binary packages (`@esbuild/*`)
+carry the same MIT license and are likewise build-time only.
+
+```text
+MIT License
+
+Copyright (c) 2020 Evan Wallace
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

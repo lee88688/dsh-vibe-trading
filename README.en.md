@@ -10,7 +10,8 @@
 A [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) plugin that puts
 [Vibe-Trading](https://github.com/HKUDS/Vibe-Trading)'s finance research tools, skills, and number
 discipline inside DSH sessions. **DSH runs the agent loop**; Vibe-Trading keeps supplying its tool
-registry, 90 specialist skills, and finance-specific output rules.
+registry, 89 upstream specialist skills plus the plugin's own `vibe-trading-chart` (90 in total), and
+finance-specific output rules.
 
 Published as [`@monsterlee/dsh-vibe-trading`](https://www.npmjs.com/package/@monsterlee/dsh-vibe-trading)
 on npm; the source lives in this repository.
@@ -26,7 +27,7 @@ on npm; the source lives in this repository.
 - **One worker, no MCP server.** A long-lived Python worker calls Vibe-Trading's
   `build_registry()` directly over newline-delimited JSON-RPC. Startup is roughly 3.7–4.0 s;
   `tools/list` is roughly 0.11 s; `mcp_server` is never imported.
-- **127 tools and 90 skills.** 6 resident tools plus 4 gateway tools are registered when a session
+- **127 tools and 90 skills** (89 upstream plus the plugin's `vibe-trading-chart`). 6 resident tools plus 4 gateway tools are registered when a session
   activates; the other 83 worker tools load on demand through 9 groups (`research`, `research-workflow`,
   `backtest`, `quant`, `verify`, `team`, `trading-reads`, `goals`, `runio`).
 - **Stable prompt cache.** After activation the tool-definition block does not change during the
@@ -37,14 +38,17 @@ on npm; the source lives in this repository.
   [docs/number-verification.md](docs/number-verification.md).
 - **Per-session activation.** `/vibe-trading on` only affects the current session. Reloading or
   upgrading the plugin restores sessions whose logs contain `/vibe-trading on`.
-- **Backtest visualization.** After a backtest turn, a link to that turn's run appears below the
-  answer. The right-Sidebar chart shows candlesticks with buy/sell markers, target/actual weights,
+- **Backtest visualization.** After a backtest turn, a **backtest card** for that turn's run appears
+  below the answer (single run: `回测结果 · <run>`; several runs in one turn expand/collapse inside the
+  card). The right-Sidebar chart shows candlesticks with buy/sell markers, target/actual weights,
   equity vs benchmark, the drawdown curve, trades and drawdown episodes, plus indicators and drawings.
   The agent can declare strategy indicators (including their computation input), horizontal/vertical/
   trend lines, zones and event points in a run-level `chart_spec.json`, and host-recomputed
   `zscore_cumsum` series; without a declaration the chart falls back to source inference (with evidence,
   or MA5/MA20 reference lines). It reads run artifacts only and never patches Vibe-Trading; parse
-  failures are shown verbatim.
+  failures are shown verbatim. The tab title is `回测 · <last two run-key segments>`; daily runs use
+  date strings and intraday runs use UTC timestamps. Parameters and limits are documented in
+  [docs/backtest-workflow.md](docs/backtest-workflow.md).
 - **No host-row overrides.** `cordis.patch.yml` inserts one plugin row and changes nothing else.
   Backtest run-directory I/O uses Vibe-Trading's own `read_file` / `write_file` tools.
 
@@ -96,7 +100,7 @@ git clone https://github.com/lee88688/dsh-vibe-trading.git
 cd dsh-vibe-trading
 pnpm install        # installs dev dependencies; "prepare" builds dist/
 pnpm hooks:install  # commit-msg hook: conventional commits + release gate
-pnpm verify         # optional: typecheck + build + 303 tests + manifest checks
+pnpm verify         # optional: typecheck + build + 440 tests + manifest checks
 ```
 
 Install the checkout directory with `plugin_manager install_bundle target = "<absolute path>"`, or use
@@ -133,13 +137,16 @@ Activation registers 6 resident tools (including `report_figures`) and 4 gateway
 ## Validation
 
 ```bash
-pnpm verify       # typecheck + build + unit tests + manifest
+pnpm verify       # typecheck + build + unit tests + test-count check + manifest
 pnpm verify:all   # + docs/private/tools/pin/surface/worker/grounding
+pnpm verify:ci    # Node-only subset used by the publish workflow; CI runs the same steps separately
 ```
 
-Current baseline: **303/303** Node tests, manifest checks pass, and `check_pin.mjs` reports 0 failures.
-The Python checks (`check:worker`, `check:grounding`) need `uv sync` and network access; see
-[docs/development.md](docs/development.md) §2. CI runs the Node checks on Linux and Windows.
+Current baseline: **440/440** Node tests, manifest checks pass, and `check_pin.mjs` reports 0 failures.
+The Python checks need a Python environment with `vibe-trading-ai` installed (`.venv/` from `uv sync`, or
+the installed runtime venv). `check:worker` also needs network access; `check:grounding` and
+`check:surface` run offline. See [docs/development.md](docs/development.md) §2. CI runs the Node checks on
+Linux and Windows, plus the release-plan smoke and `npm pack --dry-run` on Linux.
 
 Releases are automated from [conventional commits](CONTRIBUTING.md#commits-and-releases): a green `main`
 CI run derives the next version, tags it, and publishes to npm. Changes to the release risk surface need
@@ -155,6 +162,7 @@ a `Release-Gate: verified` footer.
 | [docs/decisions.md](docs/decisions.md) | Recorded design decisions (D1–D35) |
 | [docs/number-verification.md](docs/number-verification.md) | Identity/evidence/figures gate and calculation tools |
 | [docs/data-sources.md](docs/data-sources.md) | Market-data sources, failure modes, user configuration |
+| [docs/backtest-workflow.md](docs/backtest-workflow.md) | Run layout, `config.json` fields, strategy contract, chart data sources |
 | [docs/development.md](docs/development.md) | Setup, checks, real-session testing, release steps |
 | [docs/tool-surface.md](docs/tool-surface.md) | Per-tool exposure table with reasons |
 | [docs/postmortems/install-hang.md](docs/postmortems/install-hang.md) | First-install hang postmortem |
@@ -171,12 +179,14 @@ a `Release-Gate: verified` footer.
   accepting unverified numbers.
 - **Data sources are best-effort.** Some sources require credentials, rate-limit, or are unreachable
   from a given network. The agent should say “not retrieved” rather than fill gaps from memory.
-- **The backtest chart is reachable only from chat links.** There is no run list or history browser;
-  reopen the link after a refresh. Indicators come from the `chart_spec.json` declaration when present,
-  otherwise from L1 source inference (unrecognized/undeclared custom formulas are not drawn). Custom
-  derived series currently only support the host-recomputed `zscore_cumsum` recipe; handwritten points
-  and scripts are not accepted. Runs with missing artifacts show the concrete parse error instead of
-  guessed data.
+- **The backtest chart is reachable only from the backtest card in chat.** There is no run list or
+  history browser; reopen the card after a refresh. Indicators come from the `chart_spec.json`
+  declaration when present, otherwise from L1 source inference (unrecognized/undeclared custom formulas
+  are not drawn). Custom derived series currently only support the host-recomputed `zscore_cumsum`
+  recipe; handwritten points and scripts are not accepted. Declarations are capped at 8 indicators,
+  40 annotations and 3 series; annotation times must match a bar and prices allow a 1% span tolerance;
+  invalid entries are skipped with a quality note. Runs with missing artifacts show the concrete parse
+  error instead of guessed data.
 - **Third-party slash commands have limited UI.** DSH 0.3.0-rc.2 does not draw icons or localized
   titles for non-host commands; `/vibe-trading` appears with its description and input hint only.
 - **Profile settings apply at different times.** `verification.*` and worker timeouts apply to the next
@@ -196,7 +206,9 @@ a `Release-Gate: verified` footer.
 This project is [MIT licensed](LICENSE). It adapts prompt text, tool names, descriptions, and schemas
 from [HKUDS/Vibe-Trading](https://github.com/HKUDS/Vibe-Trading), which is also MIT licensed. The
 required copyright and permission notice is reproduced in
-[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). The runtime package `vibe-trading-ai` is installed
-separately and retains its own license and notices.
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md), which also lists the licenses of the libraries
+bundled into the client (`lightweight-charts`, Apache-2.0; `fancy-canvas`, MIT) and the build tool
+`esbuild` (MIT). The runtime package `vibe-trading-ai` is installed separately and retains its own
+license and notices.
 
 This project is not affiliated with or endorsed by HKUDS. “Vibe-Trading” refers to the upstream project.

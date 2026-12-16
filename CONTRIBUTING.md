@@ -26,19 +26,22 @@ git clone https://github.com/lee88688/dsh-vibe-trading.git
 cd dsh-vibe-trading
 pnpm install        # "prepare" builds dist/
 pnpm hooks:install  # commit-msg hook: conventional commits + release gate
-pnpm verify         # typecheck + build + 303 tests + manifest
+pnpm verify         # typecheck + build + 440 tests + manifest + test-count check
 ```
 
 `dist/` is git-ignored. Maintainers publish the package as `@monsterlee/dsh-vibe-trading`; do not run
 `npm publish` from a fork. The unscoped `dsh-vibe-trading` package is a different project and is not
 this code. For local installation, see the README's “Install → From source”.
 
-The Python checks use an optional uv environment:
+The Python checks need an environment with `vibe-trading-ai` installed. `uv sync --frozen` creates the
+repo `.venv/`; alternatively `scripts/validate/py.mjs` falls back to the installed runtime venv or PATH
+(override with `VIBE_TRADING_PYTHON`):
 
 ```bash
 uv sync --frozen
-pnpm check:grounding
-pnpm check:worker   # needs network access; a data-source failure can reduce the count
+pnpm check:grounding  # offline
+pnpm check:surface    # offline
+pnpm check:worker     # needs network access; a data-source failure can reduce the count
 ```
 
 `_vendor/Vibe-Trading` is an optional read-only reference checkout at the pinned tag. Without it,
@@ -77,7 +80,7 @@ Run the relevant subset before opening a pull request:
 |---|---|
 | `pnpm typecheck` | TypeScript strict typecheck |
 | `pnpm build` | Emit `dist/` |
-| `node tests/run-all.mjs` | 303 Node unit tests |
+| `node tests/run-all.mjs` | 440 Node unit tests |
 | `pnpm check:tests` | doc test counts match the suite (re-runs the tests) |
 | `node scripts/validate/check_manifest.mjs` | package/patch/locale/toolset consistency |
 | `pnpm check:docs` | relative Markdown links |
@@ -85,11 +88,18 @@ Run the relevant subset before opening a pull request:
 | `pnpm check:tools` | `docs/tool-surface.md` freshness |
 | `node scripts/validate/check_pin.mjs` | `PINNED_VERSION` vs `uv.lock` / vendor / captures |
 | `pnpm release:plan` | preview the version the next release would publish |
-| `pnpm check:grounding` | grounding adapter (needs `uv sync`) |
+| `pnpm check:grounding` | grounding adapter (needs a Python env; offline) |
 | `pnpm check:worker` | live worker surface (needs network) |
 
-`pnpm verify:ci` is the subset CI runs. CI covers Linux and Windows; the Python checks are maintainer
-checks because they need a populated environment and external data sources.
+`pnpm verify:ci` is the Node-only check subset used by the publish workflow (typecheck/build/tests/
+test-count/manifest/docs/private/tools/pin), and CI runs the same checks step by step plus a release-plan
+smoke, commit-message checks on PRs and `npm pack --dry-run` on Linux. CI covers Linux and Windows; the
+Python checks are maintainer checks because they need a populated Python environment and, for
+`check:worker`, external data sources.
+
+`pnpm typecheck` checks the host half with `strict` + `noImplicitAny` (`tsconfig.json`) and the client
+half with `tsconfig.client.json` (`strict`, `noImplicitAny: false` because the React/host boundary uses
+`any`). Both must report zero errors.
 
 ## Changing what
 
@@ -103,6 +113,9 @@ checks because they need a populated environment and external data sources.
 - **Profile settings:** add the default in `src/lib/settings.ts`, mark the schema field `.volatile()`,
   and update `SETTING_KEYS` plus the client-side form. Do not write behavior settings to
   `~/.vibe-trading/dsh/config.json`.
+- **Backtest chart / `chart_spec.json`:** update [docs/backtest-workflow.md](docs/backtest-workflow.md)
+  §5.1, the `vibe-trading-chart` skill and the chart acceptance list in
+  [docs/development.md](docs/development.md) §3 together.
 - **User-facing behavior:** update `README.md` (Chinese, default), `README.en.md`, and the relevant
   `docs/` page. Keep the two READMEs aligned on numbers and commands.
 

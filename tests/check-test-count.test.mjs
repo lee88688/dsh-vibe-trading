@@ -3,7 +3,9 @@ import assert from 'node:assert/strict'
 
 import {
   checkTestCounts,
+  evaluateSuiteSummary,
   findTestCountMentions,
+  parseSuiteSummary,
   REQUIRED_DOC_FILES,
 } from '../scripts/validate/check_test_count.mjs'
 
@@ -74,4 +76,67 @@ test('checkTestCounts fails when a required doc stops quoting the count', () => 
     result.errors.some((error) => /CONTRIBUTING\.md: no test-count mention matched/.test(error)),
     result.errors.join('\n'),
   )
+})
+
+const SUMMARY_OUTPUT = [
+  '✔ a passing test (1.2ms)',
+  'ℹ tests 303',
+  'ℹ suites 0',
+  'ℹ pass 303',
+  'ℹ fail 0',
+  'ℹ cancelled 0',
+  'ℹ skipped 0',
+  'ℹ todo 0',
+  'ℹ duration_ms 1234.5',
+].join('\n')
+
+test('parseSuiteSummary reads every node:test summary field', () => {
+  assert.deepEqual(parseSuiteSummary(SUMMARY_OUTPUT), {
+    tests: 303,
+    pass: 303,
+    fail: 0,
+    cancelled: 0,
+    skipped: 0,
+    todo: 0,
+  })
+  // TAP-style counters (`# tests 7`) parse the same way, with ANSI stripped.
+  const tap = '\u001b[32m# tests 7\u001b[0m\n# pass 7\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n'
+  const parsed = parseSuiteSummary(tap)
+  assert.equal(parsed.tests, 7)
+  assert.equal(parsed.pass, 7)
+  assert.equal(parsed.fail, 0)
+  assert.equal(parsed.skipped, 0)
+})
+
+test('evaluateSuiteSummary accepts a clean run', () => {
+  const verdict = evaluateSuiteSummary(parseSuiteSummary(SUMMARY_OUTPUT))
+  assert.equal(verdict.ok, true)
+  assert.deepEqual(verdict.errors, [])
+  assert.equal(verdict.total, 303)
+})
+
+test('evaluateSuiteSummary rejects skipped, todo and cancelled tests', () => {
+  for (const field of ['skipped', 'todo', 'cancelled']) {
+    const output = SUMMARY_OUTPUT.replace(`ℹ ${field} 0`, `ℹ ${field} 2`)
+    const verdict = evaluateSuiteSummary(parseSuiteSummary(output))
+    assert.equal(verdict.ok, false, `${field} must fail the count gate`)
+    assert.ok(
+      verdict.errors.some((error) => new RegExp(`2 ${field} test`).test(error)),
+      verdict.errors.join('\n'),
+    )
+  }
+})
+
+test('evaluateSuiteSummary rejects failures and missing summary lines', () => {
+  const failed = evaluateSuiteSummary(parseSuiteSummary(SUMMARY_OUTPUT.replace('ℹ fail 0', 'ℹ fail 3')))
+  assert.equal(failed.ok, false)
+  assert.ok(failed.errors.some((error) => /3 test\(s\) failed/.test(error)), failed.errors.join('\n'))
+  const truncated = evaluateSuiteSummary(parseSuiteSummary('ℹ tests 303\nℹ fail 0\n'))
+  assert.equal(truncated.ok, false)
+  for (const field of ['skipped', 'todo', 'cancelled']) {
+    assert.ok(
+      truncated.errors.some((error) => error.includes(`ℹ ${field} N`)),
+      truncated.errors.join('\n'),
+    )
+  }
 })

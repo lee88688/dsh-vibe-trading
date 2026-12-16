@@ -78,3 +78,57 @@ test('caps series at three and de-duplicates ids', () => {
   )
   assert.deepEqual(deduped.series.map((entry) => entry.id), ['a', 'b'])
 })
+
+test('series points inherit the canonical (intraday epoch) bar times', () => {
+  const intradayBars = [
+    ['2024-01-02 09:30:00', 10, 10.5, 9.8, 10.2, 1000],
+    ['2024-01-02 10:30:00', 10.2, 10.6, 10.0, 10.4, 1100],
+    ['2024-01-02 11:30:00', 10.4, 10.9, 10.1, 10.8, 1200],
+    ['2024-01-02 12:30:00', 10.8, 11.0, 10.5, 10.6, 900],
+  ]
+  // Build through the public analyzer path's canonical form: pass bars that
+  // were already converted by the host (numbers).
+  const t0 = Date.UTC(2024, 0, 2, 9, 30) / 1000
+  const canonical = intradayBars.map((bar, index) => [t0 + index * 3600, bar[1], bar[2], bar[3], bar[4], bar[5]])
+  const result = parseSeries(
+    [{ id: 'z', source: { recipe: 'zscore_cumsum', window: 2 } }],
+    new Map([['TEST.SH', canonical]]),
+    'TEST.SH',
+  )
+  assert.equal(result.series.length, 1)
+  assert.deepEqual(
+    result.series[0].points.map((point) => point.time),
+    canonical.map((bar) => bar[0]),
+  )
+  assert.ok(result.series[0].points.every((point) => typeof point.time === 'number'))
+})
+
+test('series beyond the cap report a warning alongside the skip reasons', () => {
+  const result = parseSeries(
+    [
+      { id: 'a', source: { recipe: 'zscore_cumsum', window: 2 } },
+      { id: 'b', source: { recipe: 'zscore_cumsum', window: 2 } },
+      { id: 'c', source: { recipe: 'zscore_cumsum', window: 2 } },
+      { id: 'd', source: { recipe: 'zscore_cumsum', window: 2 } },
+    ],
+    symbols,
+    'TEST.SH',
+  )
+  assert.equal(result.series.length, 3)
+  assert.equal(result.notes[0], '自定义序列超过 3 条，已忽略 1 条')
+})
+
+test('series entries with invalid symbols, windows or recipes are skipped with notes', () => {
+  const result = parseSeries(
+    [
+      { source: { recipe: 'zscore_cumsum', window: 2.5 } },
+      { source: { recipe: 'zscore_cumsum', window: 2 }, symbol: 'MISSING.SH' },
+      { source: { recipe: 'zscore_cumsum', window: 2 }, symbol: 'TEST.SH' },
+    ],
+    symbols,
+    'TEST.SH',
+  )
+  assert.deepEqual(result.series.map((entry) => entry.id), ['recipe:zscore_cumsum:2@TEST.SH'])
+  assert.ok(result.notes.some((note) => note.includes('1–500')))
+  assert.ok(result.notes.some((note) => note.includes('symbol')))
+})

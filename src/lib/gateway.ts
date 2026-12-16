@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto'
 import { formatToolResult, timeoutForTool } from './worker.js'
 import { TEXT_OUTPUT } from './tool-output.js'
 import { advertisedToolNames } from './surface.js'
+import { appendChartSpecHint } from './chart/reminder.js'
 
 const RESULT_LIMIT = 10_000
 
@@ -184,7 +185,10 @@ export function createGatewayTools(context: any) {
             limitChars: cfg?.skills?.loadLimitChars ?? RESULT_LIMIT,
             fullPath: result?.full_path,
           })
-          return grounding?.enabled ? `${text}\n\n[tool_call_id: ${callId}]` : text
+          // A backtest reached through the gateway deserves the same chart
+          // advisory as the direct core tool; `appendChartSpecHint` is shared.
+          const withHint = await appendChartSpecHint(name, callArgs, result, text)
+          return grounding?.enabled ? `${withHint}\n\n[tool_call_id: ${callId}]` : withHint
         } catch (error: any) {
           const data = error?.data ? `\n${JSON.stringify(error.data, null, 2)}` : ''
           return `调用 ${name} 失败：${error?.message ?? error}${data}`

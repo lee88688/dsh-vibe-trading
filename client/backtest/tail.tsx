@@ -1,7 +1,7 @@
 /**
  * The per-turn backtest artifact card rendered in `conversation.chat.turnTail`.
  *
- * The projection (stateVersion 5) folds `backtest` tool calls and their results,
+ * The projection (stateVersion 6) folds `backtest` tool calls and their results,
  * so the card survives reloads and session switches. It appears only after the
  * turn ends (turnTail's contract), which is exactly when the assistant answer is
  * final, and it never rewrites the assistant message (prefix cache stays intact).
@@ -9,7 +9,8 @@
  * Visual language follows the host's native tool-artifact card (`已编辑 N 个文件`):
  * a 16px-radius bordered card, a tinted header row with a 20px glyph and a
  * 13px/500 title, and 11px secondary file-like rows inside. A single run lives
- * entirely in the header; multiple runs expand into one row each.
+ * entirely in the header; multiple runs expand into one row each, preview four
+ * rows, and genuinely hide the rows (and the "全部 N 个" button) when collapsed.
  */
 import React from 'react'
 
@@ -45,13 +46,20 @@ function statusLabel(status: BacktestRef['status']): string {
   return '完成'
 }
 
+/** Codes shown in the hover tooltip: projection title first, codes fallback. */
+function refTitle(ref: BacktestRef): string | undefined {
+  if (typeof ref.title === 'string' && ref.title !== '') return ref.title
+  if (Array.isArray(ref.codes) && ref.codes.length > 0) return ref.codes.join(' · ')
+  return undefined
+}
+
 /** Metrics line shared by the header and the rows. */
 function metricsText(ref: BacktestRef): string {
   if (ref.metrics === undefined) return ''
   const parts = [
     `收益 ${pct(ref.metrics.totalReturn)}`,
     `回撤 ${pct(ref.metrics.maxDrawdown)}`,
-    `Sharpe ${ref.metrics.sharpe === undefined ? '—' : ref.metrics.sharpe.toFixed(2)}`,
+    `Sharpe ${ref.metrics.sharpe === undefined || !Number.isFinite(ref.metrics.sharpe) ? '—' : ref.metrics.sharpe.toFixed(2)}`,
   ]
   return parts.join(' · ')
 }
@@ -97,6 +105,15 @@ function Arrow(): React.ReactElement {
   )
 }
 
+function failureText(result: any): string {
+  if (result?.reason === 'open-failed') {
+    const detail = typeof result.detail === 'string' && result.detail !== '' ? result.detail : '宿主拒绝打开'
+    return `打开图表失败：${detail}`
+  }
+  if (result?.reason === 'invalid-run') return '回测标识无效，无法打开图表'
+  return '当前宿主未提供右侧栏，无法打开图表'
+}
+
 /** Registered as the `vibe-trading-backtest` turnTail list entry. */
 export function BacktestTail(props: any): React.ReactElement | null {
   const view = (props?.useProjection?.(PROJECTION_KEY) ?? undefined) as BacktestView | undefined
@@ -108,9 +125,21 @@ export function BacktestTail(props: any): React.ReactElement | null {
   if (!Array.isArray(refs) || refs.length === 0) return null
 
   const open = (run: string): void => {
-    const ok = props?.openBacktest?.(run) === true
-    if (!ok) setFailure('当前宿主未提供右侧栏，无法打开图表')
+    let result: any
+    try {
+      result = props?.openBacktest?.(run)
+    } catch (error: any) {
+      setFailure(`打开图表失败：${error?.message ?? String(error)}`)
+      return
+    }
+    // Legacy boolean seam (`true` = opened) stays accepted.
+    if (result === true || result?.ok === true) {
+      setFailure(null)
+      return
+    }
+    setFailure(failureText(result))
   }
+
   const single = refs.length === 1
   const first = refs[0]!
   const preview = 4
@@ -122,10 +151,11 @@ export function BacktestTail(props: any): React.ReactElement | null {
       type: 'button',
       className: 'dvt-bt-card__header',
       onClick: () => (single ? open(first.run) : setCollapsed((value) => !value)),
+      'aria-expanded': single ? undefined : !collapsed,
       title: single
-        ? first.title === undefined
+        ? refTitle(first) === undefined
           ? first.run
-          : `${first.run} · ${first.title}`
+          : `${first.run} · ${refTitle(first)}`
         : collapsed
           ? '展开回测结果'
           : '收起回测结果',
@@ -165,39 +195,42 @@ export function BacktestTail(props: any): React.ReactElement | null {
       : React.createElement('span', { className: 'dvt-bt-card__chevron' }, React.createElement(Chevron)),
   )
 
-  const rows = single
-    ? null
-    : React.createElement(
-        'div',
-        { className: 'dvt-bt-card__rows' },
-        visible.map((ref) =>
-          React.createElement(
-            'button',
-            {
-              type: 'button',
-              className: 'dvt-bt-card__row',
-              key: ref.run,
-              onClick: () => open(ref.run),
-              title: ref.title === undefined ? ref.run : `${ref.run} · ${ref.title}`,
-            },
-            React.createElement('span', {
-              className: `dvt-bt-card__dot dvt-bt-card__dot--${ref.status}`,
-              'aria-hidden': true,
-            }),
-            React.createElement('span', { className: 'dvt-bt-card__rowname' }, ref.run),
-            React.createElement('span', { className: 'dvt-bt-card__metrics' }, metricsText(ref)),
-            ref.status !== 'ok'
-              ? React.createElement('span', { className: `dvt-bt-card__status dvt-bt-card__status--${ref.status}` }, statusLabel(ref.status))
-              : null,
+  // Rows are not rendered at all while collapsed, so "收起" really hides them
+  // (no CSS-only trick that a host stylesheet could override).
+  const rows =
+    single || collapsed
+      ? null
+      : React.createElement(
+          'div',
+          { className: 'dvt-bt-card__rows' },
+          visible.map((ref, index) =>
             React.createElement(
-              'span',
-              { className: 'dvt-bt-card__action' },
-              '查看图表',
-              React.createElement(Arrow),
+              'button',
+              {
+                type: 'button',
+                className: 'dvt-bt-card__row',
+                key: `${ref.run}-${index}`,
+                onClick: () => open(ref.run),
+                title: refTitle(ref) === undefined ? ref.run : `${ref.run} · ${refTitle(ref)}`,
+              },
+              React.createElement('span', {
+                className: `dvt-bt-card__dot dvt-bt-card__dot--${ref.status}`,
+                'aria-hidden': true,
+              }),
+              React.createElement('span', { className: 'dvt-bt-card__rowname' }, ref.run),
+              React.createElement('span', { className: 'dvt-bt-card__metrics' }, metricsText(ref)),
+              ref.status !== 'ok'
+                ? React.createElement('span', { className: `dvt-bt-card__status dvt-bt-card__status--${ref.status}` }, statusLabel(ref.status))
+                : null,
+              React.createElement(
+                'span',
+                { className: 'dvt-bt-card__action' },
+                '查看图表',
+                React.createElement(Arrow),
+              ),
             ),
           ),
-        ),
-      )
+        )
 
   const more =
     single || collapsed || refs.length <= preview
@@ -220,6 +253,6 @@ export function BacktestTail(props: any): React.ReactElement | null {
     header,
     rows,
     more,
-    failure !== null ? React.createElement('div', { className: 'dvt-bt-card__failure' }, failure) : null,
+    failure !== null ? React.createElement('div', { className: 'dvt-bt-card__failure', role: 'alert' }, failure) : null,
   )
 }

@@ -30,7 +30,7 @@ import re
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 ROLES = ("observed", "derived", "proposed", "cited", "count")
 
@@ -179,88 +179,406 @@ def _adapt_correction_prompt(text: str) -> str:
     return adapted
 
 
-def _scope_key(value: Any) -> str:
-    """Normalize a run-directory/path ref for alias matching."""
-    text = str(value or "").strip().strip("`'\"")
-    if not text:
-        return ""
-    return os.path.normcase(os.path.normpath(text))
+# -- backtest run-directory refs -------------------------------------------
+
+# Artifact files a run directory may hold. A ref that names one of them (or a
+# path below the run directory) is artifact-scoped in VT's ledger; flattening it
+# into a bare backtest call id destroys evidence it can already resolve.
+_REF_ARTIFACT_SUFFIXES = (
+    ".csv",
+    ".json",
+    ".md",
+    ".txt",
+    ".log",
+    ".parquet",
+    ".xlsx",
+    ".html",
+    ".png",
+    ".svg",
+)
+_REF_ARTIFACT_STEMS = frozenset(
+    {
+        "equity",
+        "trades",
+        "metrics",
+        "positions",
+        "target_positions",
+        "ohlcv",
+        "run_card",
+        "risk_xray",
+        "validation",
+        "rebalance_notes",
+    }
+)
+
+# VT reports every figure conflict with code ``numeric_claim_conflict``; the
+# actionable cause is in ``reason`` (``unknown_call_id``, ``not_in_referenced_call``,
+# ``value_mismatch``, ...). The fallback hint keys off these reasons.
+_REF_HINT_REASONS = frozenset(
+    {
+        "unknown_call_id",
+        "not_in_referenced_call",
+        "value_mismatch",
+        "no_evidence",
+        "field_ref_needs_call_id",
+        "ambiguous_field_ref",
+        "tail_risk_needs_field_ref",
+    }
+)
 
 
-def _backtest_run_aliases(result: str, run_dir: str) -> list[str]:
-    """Aliases the model may use for one backtest: full path, basename, run id."""
-    aliases: list[str] = []
-    for raw in (run_dir, os.path.basename(run_dir)):
-        key = _scope_key(raw)
-        if key and key not in aliases:
-            aliases.append(key)
-    try:
-        payload = json.loads(result)
-        summary = payload.get("summary") if isinstance(payload, dict) else None
-        run_id = summary.get("run_id") if isinstance(summary, dict) else None
-        key = _scope_key(run_id)
-        if key and key not in aliases:
-            aliases.append(key)
-    except Exception:  # noqa: BLE001 - run_id is an optional alias
-        pass
-    return aliases
+def _clean_ref_token(value: Any) -> str:
+    return str(value or "").strip().strip("`'\"")
 
 
-def _rewrite_scope_token(token: str, mapping: Mapping[str, str]) -> str:
-    """Replace one run-directory token with its exact backtest call id."""
-    raw = token.strip().strip("`'\"")
+def _norm_path(value: str) -> str:
+    return os.path.normcase(os.path.normpath(value))
+
+
+def _alias_key(value: Any) -> str:
+    raw = _clean_ref_token(value)
+    return _norm_path(raw.rstrip("/\\")) if raw else ""
+
+
+def _is_short_alias(raw: str) -> bool:
+    """Whether a ref token names a run by short alias (basename or run id)."""
+    text = raw.rstrip("/\\")
+    if not text or text in (".", ".."):
+        return False
+    return "/" not in text and "\\" not in text and not text.startswith("~") and not os.path.isabs(text)
+
+
+def _candidate_path_keys(value: Any, bases: Sequence[Path]) -> list[str]:
+    """Absolute-path keys a run-directory or path-shaped ref token may name."""
+    raw = _clean_ref_token(value)
     if not raw:
-        return token
-    key = _scope_key(raw)
-    if key in mapping:
-        return mapping[key]
-    # A file or subpath under the run directory still names that one output.
-    for alias, call_id in sorted(mapping.items(), key=lambda item: len(item[0]), reverse=True):
-        if key == alias or key.startswith(alias + os.sep) or key.startswith(alias + "/"):
-            return call_id
-    # ``backtest::<run_dir>``: the backtest tool only says what the output is.
-    if raw.lower().startswith("backtest::"):
-        inner = raw.split("::", 1)[1]
-        inner_key = _scope_key(inner)
-        if inner_key in mapping:
-            return mapping[inner_key]
-        for alias, call_id in sorted(mapping.items(), key=lambda item: len(item[0]), reverse=True):
-            if inner_key == alias or inner_key.startswith(alias + os.sep) or inner_key.startswith(alias + "/"):
-                return call_id
-    return token
+        return []
+    expanded = os.path.expanduser(raw)
+    keys: list[str] = []
+
+    def add(text: str) -> None:
+        key = _norm_path(text)
+        if key and key not in keys:
+            keys.append(key)
+
+    if os.path.isabs(expanded):
+        add(expanded)
+    else:
+        for base in bases:
+            add(os.path.join(os.path.abspath(str(base)), expanded))
+    return keys
 
 
-def _rewrite_backtest_ref(ref: str, mapping: Mapping[str, str]) -> str:
-    """Rewrite run-directory refs to the call id the ledger can resolve."""
-    original = ref.strip()
-    if not original or not mapping:
-        return ref
-    # Comparisons/multi-run derivations use ``rp, ew`` or ``rp::sharpe, ew::sharpe``.
-    comma_parts = [part.strip() for part in re.split(r"\s*,\s*", original) if part.strip()]
+def _is_file_like(field: str) -> bool:
+    """Whether a ``scope::field`` field names an artifact file, not a scalar."""
+    text = _clean_ref_token(field)
+    if not text:
+        return False
+    if "/" in text or "\\" in text:
+        return True
+    lowered = text.casefold()
+    return lowered.endswith(_REF_ARTIFACT_SUFFIXES) or lowered in _REF_ARTIFACT_STEMS
+
+
+class _BacktestRefIndex:
+    """Unambiguous mapping of run-directory refs to backtest call ids.
+
+    Full run-directory paths always resolve. A short alias (the directory
+    basename or ``summary.run_id``) is kept only while it names exactly one run:
+    when two runs share it, the alias is dropped rather than silently pointing
+    at whichever ran last, so the model has to write the full run path.
+    """
+
+    def __init__(self, bases: Sequence[Path]) -> None:
+        self._bases = tuple(bases)
+        self._runs: dict[str, str] = {}
+        self._full: dict[str, str] = {}
+        self._short: dict[str, str] = {}
+        self._conflicts: dict[str, list[str]] = {}
+
+    def __bool__(self) -> bool:
+        return bool(self._runs)
+
+    @property
+    def conflicts(self) -> list[str]:
+        """Short aliases claimed by more than one run directory."""
+        return sorted(self._conflicts)
+
+    def add(self, call_id: str, run_dir: str, run_id: str = "") -> None:
+        """Record one successful backtest's run directory and aliases."""
+        raw = _clean_ref_token(run_dir)
+        if not raw:
+            return
+        full_keys = _candidate_path_keys(raw, self._bases)
+        if not full_keys:
+            return
+        # A relative run_dir may resolve against the worker cwd or the runs
+        # root; prefer whichever candidate actually exists on disk.
+        run_key = next((key for key in full_keys if os.path.isdir(key)), full_keys[0])
+        self._runs[run_key] = call_id
+        for key in full_keys:
+            self._full[key] = run_key
+        short_candidates = [os.path.basename(os.path.normpath(os.path.expanduser(raw)))]
+        if run_id:
+            short_candidates.append(run_id)
+        for candidate in short_candidates:
+            if not _is_short_alias(candidate):
+                continue
+            key = _alias_key(candidate)
+            if not key:
+                continue
+            if key in self._conflicts:
+                if run_key not in self._conflicts[key]:
+                    self._conflicts[key].append(run_key)
+                continue
+            owner = self._short.get(key)
+            if owner is None:
+                self._short[key] = run_key
+            elif owner != run_key:
+                self._short.pop(key, None)
+                self._conflicts[key] = [owner, run_key]
+
+    def resolve(self, token: Any) -> str | None:
+        """Call id for a run-directory alias/path token, or None if unknown/ambiguous."""
+        raw = _clean_ref_token(token)
+        if not raw:
+            return None
+        if _is_short_alias(raw):
+            key = _alias_key(raw)
+            if key in self._conflicts:
+                return None
+            run_key = self._short.get(key)
+            return self._runs.get(run_key) if run_key else None
+        matches: list[str] = []
+        for key in _candidate_path_keys(raw, self._bases):
+            run_key = self._full.get(key)
+            if run_key and run_key not in matches:
+                matches.append(run_key)
+        if len(matches) == 1:
+            return self._runs.get(matches[0])
+        return None
+
+
+def _rewrite_one_ref(ref: str, index: _BacktestRefIndex) -> tuple[str, bool]:
+    """Rewrite one run-directory ref to backtest call id(s); see ``_rewrite_ref``."""
+    raw = ref.strip()
+    prefix = re.match(r"^backtest\s*::\s*(.+)$", raw, re.IGNORECASE)
+    if prefix is not None:
+        run_token, sep, field = prefix.group(1).partition("::")
+        field = field.strip()
+        if sep and _is_file_like(field):
+            return raw, False
+        call_id = index.resolve(run_token.strip())
+        if call_id:
+            return (f"{call_id}::{field}" if sep and field else call_id), True
+        return raw, False
+    scope, sep, field = raw.partition("::")
+    if sep:
+        field = field.strip()
+        if not field or _is_file_like(field):
+            return raw, False
+        call_id = index.resolve(scope.strip())
+        if call_id:
+            return f"{call_id}::{field}", True
+        return raw, False
+    # A bare ref names the run directory itself; a path below it names an
+    # artifact and is left alone.
+    call_id = index.resolve(raw)
+    if call_id:
+        return call_id, True
+    return raw, False
+
+
+def _rewrite_ref(ref: str, index: _BacktestRefIndex) -> tuple[str, bool]:
+    """Rewrite run-directory refs to the exact backtest call ids the ledger resolves.
+
+    Returns ``(rewritten, changed)``. Recognized shapes are ``<run>``,
+    ``<run>::<summary field>`` and ``backtest::<run>[::<field>]``; comparisons
+    split on ``,``/``;`` and are rewritten member by member. ``<run>`` may be a
+    full/relative/``~`` path or an unambiguous basename/run_id. Artifact refs
+    (paths under a run, file fields, ``<run>::<file>``) are deliberately kept as
+    written so native artifact-scoped evidence stays resolvable.
+    """
+    original = (ref or "").strip()
+    if not original or not index:
+        return original, False
+    comma_parts = [part.strip() for part in re.split(r"\s*[,;]\s*", original) if part.strip()]
     if len(comma_parts) > 1:
-        return ", ".join(_rewrite_backtest_ref(part, mapping) for part in comma_parts)
-    scope, sep, field = original.partition("::")
-    scope_token = scope.strip().strip("`'\"")
-    rewritten = _rewrite_scope_token(scope, mapping)
-    if rewritten == scope_token:
-        # ``backtest::rp`` / ``backtest::rp::sharpe``: the alias is in the tail.
-        field_token = field.strip().strip("`'\"")
-        rewritten = _rewrite_scope_token(field, mapping)
-        if rewritten != field_token:
-            return rewritten
-        return original
-    if not sep:
-        return rewritten
-    return f"{rewritten}::{field.strip()}"
+        rewritten = [_rewrite_one_ref(part, index) for part in comma_parts]
+        text = ", ".join(part for part, _ in rewritten)
+        return text, any(changed for _, changed in rewritten)
+    return _rewrite_one_ref(original, index)
 
 
-def _rewrite_declaration(line: str, mapping: Mapping[str, str]) -> str:
-    """Rewrite the ref column of one normalized ``value | role | note | ref`` line."""
+def _declaration_columns(line: str) -> list[str]:
+    """The four ``value | role | note | ref`` cells of one normalized line."""
     parts = [part.strip() for part in re.split(r"[|｜]", line)]
-    if len(parts) != 4:
-        return line
-    parts[3] = _rewrite_backtest_ref(parts[3], mapping)
-    return " | ".join(parts)
+    return parts if len(parts) == 4 else []
+
+
+def _value_key(value: Any) -> str:
+    raw = str(value or "").strip().replace("％", "%").replace("，", ",")
+    return re.sub(r"[\s,]", "", raw).casefold()
+
+
+def _issue_source_refs(issue: Mapping[str, Any]) -> list[str]:
+    """Refs an issue names as its source (the failing declaration's ref)."""
+    sources = issue.get("source_tool_call_ids")
+    if not isinstance(sources, (list, tuple)):
+        return []
+    return [str(item).strip() for item in sources if str(item or "").strip()]
+
+
+def _fallback_line_indexes(
+    declarations: Sequence[str],
+    issues: Sequence[Mapping[str, Any]],
+    index: _BacktestRefIndex,
+) -> set[int]:
+    """Declaration rows whose run-directory refs should be tried as call ids."""
+    targets: set[int] = set()
+    if not issues:
+        return targets
+    source_refs = {ref for issue in issues for ref in _issue_source_refs(issue)}
+    issue_values = {
+        _value_key(issue.get("value"))
+        for issue in issues
+        if issue.get("value") is not None
+    }
+    for position, line in enumerate(declarations):
+        columns = _declaration_columns(line)
+        if not columns:
+            continue
+        ref = columns[3].strip()
+        if not ref:
+            continue
+        if ref in source_refs or _value_key(columns[0]) in issue_values:
+            if _rewrite_ref(ref, index)[1]:
+                targets.add(position)
+    if not targets:
+        # No per-row match (e.g. a composite derived issue or differently
+        # formatted value): try every rewritable row; the candidate still has to
+        # validate strictly better before it is adopted.
+        for position, line in enumerate(declarations):
+            columns = _declaration_columns(line)
+            if columns and columns[3].strip() and _rewrite_ref(columns[3], index)[1]:
+                targets.add(position)
+    return targets
+
+
+def _apply_rewrites(
+    declarations: Sequence[str],
+    positions: Sequence[int],
+    index: _BacktestRefIndex,
+) -> tuple[list[str], bool]:
+    candidate = list(declarations)
+    changed = False
+    for position in sorted(set(positions)):
+        if not 0 <= position < len(candidate):
+            continue
+        columns = _declaration_columns(candidate[position])
+        if not columns:
+            continue
+        rewritten, did_change = _rewrite_ref(columns[3], index)
+        if not did_change:
+            continue
+        columns[3] = rewritten
+        candidate[position] = " | ".join(columns)
+        changed = True
+    return candidate, changed
+
+
+def _failure_keys(issues: Sequence[Mapping[str, Any]]) -> set[tuple[str, str]]:
+    """The failing figures (written value, role) an issue list reports."""
+    return {
+        (str(issue.get("value")), str(issue.get("role") or ""))
+        for issue in issues
+        if issue.get("value") is not None
+    }
+
+
+def _is_improvement(original: Sequence[Mapping[str, Any]], candidate: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether rewritten declarations strictly improve validation.
+
+    A rewrite is adopted only when it removes at least one issue and never turns
+    a previously passing figure into a failing one.
+    """
+    if not candidate:
+        return bool(original)
+    if len(candidate) > len(original):
+        return False
+    before = _failure_keys(original)
+    after = _failure_keys(candidate)
+    if not after <= before:
+        return False
+    return len(candidate) < len(original) or after < before
+
+
+def _draft_content(draft: str, declarations: Sequence[str]) -> str:
+    block = _build_block(list(declarations)) if declarations else ""
+    return draft.rstrip() + block if block else draft
+
+
+def _validate_declarations(
+    ledger: Any,
+    declarations: Sequence[str],
+    draft: str,
+    ignore: Any,
+    index: _BacktestRefIndex | None,
+) -> tuple[Any, list[dict[str, Any]], list[dict[str, Any]], str, list[str]]:
+    """Validate ``draft`` with ``declarations``, retrying with call-id refs.
+
+    Native run-directory refs are tried first, so artifact-scoped refs resolve
+    exactly as VT's ledger expects. Only when the original refs fail is a
+    rewritten copy tried, and the rewrite is kept only if it strictly improves
+    the validation (see :func:`_is_improvement`).
+    """
+    current = list(declarations)
+    content = _draft_content(draft, current)
+    validation = ledger.validate_final_answer(content)
+    issues, suppressed = _filter_issues(validation.issues, content, ignore)
+    if index and current and issues:
+        targets = _fallback_line_indexes(current, issues, index)
+        candidate, changed = _apply_rewrites(current, targets, index)
+        if changed:
+            candidate_content = _draft_content(draft, candidate)
+            candidate_validation = ledger.validate_final_answer(candidate_content)
+            candidate_issues, candidate_suppressed = _filter_issues(
+                candidate_validation.issues, candidate_content, ignore
+            )
+            if _is_improvement(issues, candidate_issues):
+                return (
+                    candidate_validation,
+                    candidate_issues,
+                    candidate_suppressed,
+                    candidate_content,
+                    candidate,
+                )
+    return validation, issues, suppressed, content, current
+
+
+def _backtest_ref_hint(
+    issues: Sequence[Mapping[str, Any]],
+    index: _BacktestRefIndex | None,
+) -> str:
+    """One bounded hint when a figure failed on a run-directory/artifact ref."""
+    if not index:
+        return ""
+    if not any(str(issue.get("reason") or "") in _REF_HINT_REASONS for issue in issues):
+        return ""
+    hint = (
+        "\n回测 ref 提示：backtest 结果 summary 里的指标用 backtest 结果末尾的 "
+        "`[tool_call_id: call-xxxxxxxx]` 作 ref（如 `call-xxxxxxxx::summary.metrics.final_value`，"
+        "或 `call-xxxxxxxx::final_value`）；从 run 产物文件读到的值，先 `read_run_artifact` 读该 run，"
+        "再用产物 ref（如 `rp/artifacts/target_positions.csv`、`rp::target_positions.csv`、`rp::var_95`）"
+        "（`risk_xray` 等 JSON 字段也可用 `read_run_artifact` 结果末尾的 call id 加字段名）。"
+    )
+    if index.conflicts:
+        aliases = "、".join(f"`{alias}`" for alias in index.conflicts[:3])
+        hint += (
+            f"当前会话有同名 run 目录/run_id 冲突（{aliases}），短名无法唯一确定 run，"
+            "请改用完整 run 目录路径。"
+        )
+    return hint
 
 
 class GroundingAdapter:
@@ -273,11 +591,15 @@ class GroundingAdapter:
         self._declarations: dict[str, list[str]] = {}
         self._last_validated: dict[str, str] = {}
         self._suppressions: dict[str, list[dict[str, Any]]] = {}
-        # Backtest run directories are the model-facing refs in the VT prompt,
-        # but the grounding ledger's summary evidence is not artifact-scoped.
-        # Keep the run-dir -> call-id map so declarations can be rewritten to
-        # the exact evidence source the gate can resolve.
-        self._backtest_calls: dict[str, dict[str, str]] = {}
+        # Backtest run directories are the model-facing refs in the VT prompt.
+        # Keep an index of the runs this session ran so run-directory refs can
+        # fall back to the exact backtest call id when the ledger cannot resolve
+        # them natively (artifact-scoped refs are left as written).
+        self._backtest_refs: dict[str, _BacktestRefIndex] = {}
+
+    def _backtest_ref_index(self) -> _BacktestRefIndex:
+        """Bases a relative run-directory ref may be written against."""
+        return _BacktestRefIndex((Path.cwd(), self._runs_root, self._runs_root.parent))
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -304,7 +626,7 @@ class GroundingAdapter:
         self._declarations[session_id] = []
         self._last_validated.pop(session_id, None)
         self._suppressions[session_id] = []
-        self._backtest_calls.pop(session_id, None)
+        self._backtest_refs.pop(session_id, None)
         self._meta[session_id] = {
             "run_dir": str(target),
             "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
@@ -319,7 +641,7 @@ class GroundingAdapter:
         self._declarations.pop(session_id, None)
         self._last_validated.pop(session_id, None)
         self._suppressions.pop(session_id, None)
-        self._backtest_calls.pop(session_id, None)
+        self._backtest_refs.pop(session_id, None)
         return {"ok": True, "session_id": session_id, "existed": existed}
 
     def status(self, params: Mapping[str, Any]) -> dict[str, Any]:
@@ -404,19 +726,22 @@ class GroundingAdapter:
         except Exception as error:  # evidence is best-effort: never break a tool call
             return {"ok": False, "error": f"{type(error).__name__}: {error}"}
         # The VT prompt tells the model to reference a backtest by its run
-        # directory. The ledger's summary evidence is not artifact-scoped, so
-        # remember the exact call id and rewrite those refs in ``declare``.
+        # directory. Remember which call produced each run so a run-directory
+        # ref can fall back to that call id when the ledger cannot resolve it.
         backtest_call = None
         if success and tool_name == "backtest":
+            run_id = ""
             try:
                 payload = json.loads(result)
                 run_dir = payload.get("run_dir") if isinstance(payload, dict) else None
+                summary = payload.get("summary") if isinstance(payload, dict) else None
+                if isinstance(summary, dict):
+                    run_id = str(summary.get("run_id") or "")
             except Exception:  # noqa: BLE001 - malformed output has no run dir
                 run_dir = None
             if isinstance(run_dir, str) and run_dir.strip():
-                mapping = self._backtest_calls.setdefault(session_id, {})
-                for alias in _backtest_run_aliases(result, run_dir):
-                    mapping[alias] = call_id
+                index = self._backtest_refs.setdefault(session_id, self._backtest_ref_index())
+                index.add(call_id, run_dir, run_id)
                 backtest_call = call_id
         meta = self._meta.setdefault(session_id, {})
         meta["tool_results"] = int(meta.get("tool_results", 0)) + 1
@@ -449,12 +774,6 @@ class GroundingAdapter:
                 problems.append({"index": index, "code": "declaration_format", "reason": problem})
             if fixed is not None:
                 normalized.append(fixed)
-        # Normalize the VT-prompt run-directory refs to the exact backtest call
-        # id the ledger recorded; this is the only form its summary evidence
-        # can be resolved from.
-        backtest_mapping = self._backtest_calls.get(session_id) or {}
-        if backtest_mapping and not problems:
-            normalized = [_rewrite_declaration(line, backtest_mapping) for line in normalized]
         # A derived figure must carry a formula the validator can evaluate.
         if not problems:
             try:
@@ -481,9 +800,7 @@ class GroundingAdapter:
 
         submitted = bool(normalized)
         stored = list(self._declarations.get(session_id) or [])
-        if submitted:
-            self._declarations[session_id] = normalized
-        elif stored:
+        if not submitted and stored:
             # A draft-only check (`figures: []` + `draft`) must not drop the
             # declarations the answer was built on: the final-answer validation
             # reuses the ledger, and emptying it turns every previously
@@ -492,6 +809,8 @@ class GroundingAdapter:
         validate = bool(params.get("validate", True)) and bool(normalized)
         draft = params.get("draft")
         if not validate or not isinstance(draft, str) or not draft.strip():
+            if submitted:
+                self._declarations[session_id] = normalized
             if not normalized:
                 text = "本次未提交数字声明，且本会话还没有已记录的声明。"
             elif not submitted:
@@ -509,9 +828,16 @@ class GroundingAdapter:
                 "text": text,
             }
 
-        content = draft.rstrip() + _build_block(normalized)
-        validation = ledger.validate_final_answer(content)
-        issues, suppressed = _filter_issues(validation.issues, content, params.get("ignore"))
+        # VT's run-directory refs are validated natively first; a rewrite to
+        # backtest call ids happens only when the native form fails and the
+        # rewrite strictly improves the result. Store whichever form won so the
+        # final-answer check validates the same declarations.
+        ref_index = self._backtest_refs.get(session_id)
+        validation, issues, suppressed, content, normalized = _validate_declarations(
+            ledger, normalized, draft, params.get("ignore"), ref_index
+        )
+        if submitted or normalized != stored:
+            self._declarations[session_id] = normalized
         self._last_validated[session_id] = _sha256(draft)
         self._suppressions.setdefault(session_id, []).extend(suppressed)
         ok = len(issues) == 0
@@ -546,13 +872,7 @@ class GroundingAdapter:
                     if any(_fix_hint(issue) for issue in issues)
                     else ""
                 )
-                + (
-                    "\n回测 ref 提示：若 run 目录仍未被接受，请使用 backtest 工具结果末尾的 "
-                    "`[tool_call_id: call-xxxxxxxx]`，例如 `call-xxxxxxxx::summary.metrics.<name>`。"
-                    if any(issue.get("code") in ("unknown_call_id", "value_mismatch") for issue in issues)
-                    and self._backtest_calls.get(session_id)
-                    else ""
-                )
+                + _backtest_ref_hint(issues, ref_index)
                 + "\n修正数字或补充 observed/derived 依据后重新调用 report_figures；不要向用户输出这些数字的版本。"
             )
         return payload
@@ -561,11 +881,16 @@ class GroundingAdapter:
         session_id = str(params.get("session_id") or "").strip()
         ledger = self._ledger(session_id)
         content = str(params.get("content") or "")
-        declarations = self._declarations.get(session_id) or []
-        block = _build_block(declarations) if declarations else ""
-        combined = content.rstrip() + block if block else content
-        validation = ledger.validate_final_answer(combined)
-        issues, suppressed = _filter_issues(validation.issues, combined, params.get("ignore"))
+        declarations = list(self._declarations.get(session_id) or [])
+        ref_index = self._backtest_refs.get(session_id)
+        validation, issues, suppressed, combined, resolved = _validate_declarations(
+            ledger, declarations, content, params.get("ignore"), ref_index
+        )
+        if resolved != declarations:
+            # The final-answer check may be the first time a run-directory ref is
+            # validated (e.g. report_figures was called without a draft): keep
+            # the rewritten refs so later checks resolve consistently.
+            self._declarations[session_id] = resolved
         self._suppressions.setdefault(session_id, []).extend(suppressed)
 
         # A narrative rewrite is not itself a number problem: VT validates the
@@ -597,7 +922,7 @@ class GroundingAdapter:
             "released_text": validation.released_text,
             "passed_figures": list(validation.passed_figures),
             "identity_status": ledger.identity_status,
-            "declarations": len(declarations),
+            "declarations": len(resolved),
             "draft_validated": expected is not None,
             "draft_drift": drift,
             **({"correction_prompt": correction} if correction else {}),
@@ -689,7 +1014,9 @@ def _issue_detail(issue: Mapping[str, Any], content: str) -> dict[str, Any]:
             pass
     if not context:
         context = _clean(issue.get("message") or issue.get("snippet") or "", 60)
-    reason = _clean(issue.get("code") or issue.get("reason") or "unverified", 40)
+    # VT reports every figure conflict under the same code; the specific cause
+    # (unknown_call_id, value_mismatch, ...) lives in ``reason``.
+    reason = _clean(issue.get("reason") or issue.get("code") or "unverified", 40)
     return {"value": value or "?", "context": context, "reason": reason}
 
 
@@ -765,7 +1092,11 @@ def _filter_issues(
 
 _FIX_HINTS = {
     "citation_not_visible": "cited/derived figures: write the source name in the SAME sentence as the number",
-    "not_in_referenced_call": "the ref must name the exact tool call (call_id) or tool whose result contains the value",
+    "not_in_referenced_call": "the ref must name the exact tool call (call_id), tool or backtest output that contains the value; artifact values need read_run_artifact / an artifact ref",
+    "unknown_call_id": "the ref's left side names no call, tool or run of this session; copy an exact call id or use the run directory (full path when short names collide)",
+    "ambiguous_field_ref": "several calls returned that field with different values; name the exact call_id::field",
+    "field_ref_needs_call_id": "the ref names a tool, not one call; use call_id::field",
+    "tail_risk_needs_field_ref": "name the tail-risk field (e.g. call_id::data.tail_risk.var_95) so the value cannot be confused with another measurement",
     "operand_not_observed": "every operand of a derived formula must be an observed value declared in the list",
     "additive_operand_not_observed": "added/subtracted terms must each be observed; do not mix a cited number into arithmetic",
     "data_source_not_surfaced": "price claims must surface the data source name and quote currency in the prose",

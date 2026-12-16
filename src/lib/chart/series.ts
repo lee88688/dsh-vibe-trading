@@ -54,6 +54,10 @@ export function parseSeries(
     if (notes.length < 8) notes.push(reason)
   }
 
+  if (raw.length > MAX_SERIES) {
+    notes.push(`自定义序列超过 ${MAX_SERIES} 条，已忽略 ${raw.length - MAX_SERIES} 条`)
+  }
+
   for (const entry of raw.slice(0, MAX_SERIES)) {
     if (!isRecord(entry)) {
       skip('自定义序列条目不是对象，已忽略')
@@ -65,7 +69,7 @@ export function parseSeries(
       continue
     }
     const window = number(source.window)
-    if (window === null || window < 1 || window > WINDOW_MAX) {
+    if (window === null || !Number.isInteger(window) || window < 1 || window > WINDOW_MAX) {
       skip('zscore_cumsum 的 window 必须是 1–500，已忽略')
       continue
     }

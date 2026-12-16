@@ -20,6 +20,10 @@
  */
 import path from 'node:path'
 import { gateRecordOf } from './gate-record.js'
+import { runKeyOf } from './chart/run-key.js'
+// Re-exported so callers/tests that looked for the projection helper here keep
+// working; the implementation lives beside the other run-key rules.
+export { runKeyOf }
 export const VIBE_PROJECTION_KEY = 'vibeTrading'
 
 /** One failed/undeclared figure as the footer panel shows it. */
@@ -260,22 +264,6 @@ function safeJson(text: string, limit = 200_000): any {
   return direct(text.slice(start, end + 1))
 }
 
-/** Convert the tool call's `run_dir` into the route's root-relative run key. */
-function runKeyOf(raw: unknown, runsRoot?: string): string | null {
-  const value = String(raw ?? '')
-    .trim()
-    .replace(/\\/g, '/')
-  if (value === '') return null
-  if (path.isAbsolute(value) || /^[A-Za-z]:\//.test(value)) {
-    if (runsRoot) {
-      const relative = path.relative(path.resolve(runsRoot), path.resolve(value)).replace(/\\/g, '/')
-      if (relative !== '' && !relative.startsWith('..')) return relative
-    }
-    return path.basename(value)
-  }
-  return value.replace(/^\.\//, '')
-}
-
 function pickMetrics(raw: any): VibeBacktestMetrics | undefined {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
   const metrics: VibeBacktestMetrics = {}
@@ -286,17 +274,69 @@ function pickMetrics(raw: any): VibeBacktestMetrics | undefined {
   return Object.values(metrics).some((value) => value !== undefined) ? metrics : undefined
 }
 
-/** Fold one `backtest` tool call into the turn's run list (before its result). */
+interface ProjectionOptions {
+  runsRoot?: string
+  cwd?: string
+}
+
+/** Parse a tool-call argument payload; accept both JSON text and a ready object. */
+function parseCallArguments(raw: any): any {
+  if (raw === null || raw === undefined) return null
+  if (typeof raw === 'string') return safeJson(raw, 100_000)
+  if (typeof raw === 'object') return raw
+  return null
+}
+
+/**
+ * Resolve which Vibe-Trading tool a tool/call event targeted and with which
+ * arguments. Supports both the direct `backtest` core tool and the
+ * `vt_call("backtest", {...})` gateway shape (the outer `arguments` is a JSON
+ * string or object whose own `arguments` field carries the backtest args).
+ */
+function callTarget(data: any): { tool: string; args: any } {
+  const name = String(data?.name ?? '')
+  if (name === 'backtest') return { tool: 'backtest', args: parseCallArguments(data?.arguments) }
+  if (name === 'vt_call') {
+    const outer = parseCallArguments(data?.arguments)
+    const tool = String(outer?.name ?? '')
+    if (tool !== 'backtest') return { tool, args: null }
+    const inner = typeof outer?.arguments === 'string' ? safeJson(outer.arguments, 100_000) : outer?.arguments
+    return { tool: 'backtest', args: inner ?? {} }
+  }
+  return { tool: name, args: null }
+}
+
+/** Tool-result texts that mean the call never produced a backtest result. */
+function looksLikeToolFailure(text: string, isError: boolean): boolean {
+  if (isError) return true
+  const trimmed = text.trim()
+  if (trimmed === '') return false
+  if (trimmed.startsWith('[GROUNDING GATE]')) return true
+  if (/^调用\s+\S+\s+失败[:：]/.test(trimmed)) return true
+  if (/^工具\s+\S+\s+尚未加载/.test(trimmed)) return true
+  return false
+}
+
+/** Fold one `backtest` (or `vt_call("backtest", ...)`) call into the turn's run list. */
 function foldBacktestCall(
   state: VibeTradingState,
   data: any,
-  runsRoot?: string,
+  args: any,
+  options: ProjectionOptions,
 ): VibeTradingState {
   const turn = Number(data?.turn ?? state.currentTurn ?? 0)
   if (!Number.isFinite(turn) || turn <= 0) return state
-  const args = safeJson(String(data?.arguments ?? ''), 100_000)
-  const run = runKeyOf(args?.run_dir, runsRoot)
-  if (run === null) return state
+  const callId = String(data?.callId ?? '')
+  const rawRunDir = args?.run_dir
+  const run = runKeyOf(rawRunDir, options.runsRoot, options.cwd)
+  if (run === null) {
+    // A run_dir that was supplied but resolves outside the root produces no
+    // card and leaves the state untouched. A call that supplied no run_dir may
+    // still get one from its result, so remember it as pending.
+    const supplied = typeof rawRunDir === 'string' ? rawRunDir.trim() !== '' : rawRunDir !== undefined && rawRunDir !== null
+    if (supplied || callId === '') return state
+    return { ...state, calls: { ...state.calls, [callId]: { turn, run: '' } } }
+  }
   const key = String(turn)
   const previous = state.backtests[key] ?? []
   const ref: VibeBacktestRef = {
@@ -306,42 +346,65 @@ function foldBacktestCall(
   }
   const next = [...previous.filter((entry) => entry.run !== run), ref].slice(-6)
   const calls = { ...state.calls }
-  const callId = String(data?.callId ?? '')
   if (callId !== '') calls[callId] = { turn, run }
   return { ...state, backtests: { ...state.backtests, [key]: next }, calls }
 }
 
-/** Fold one settled tool result into the matching run (status + summary metrics). */
-function foldBacktestResult(state: VibeTradingState, data: any): VibeTradingState {
+/**
+ * Fold one settled tool result into the matching run (status + summary metrics).
+ *
+ * The run key captured when the call was folded is authoritative: re-deriving it
+ * from the result text used to truncate nested keys (`session-x/run`) to their
+ * basename. Only when the call phase could not resolve a key at all does the
+ * result's `run_dir` fill it in (still containment-checked against the root).
+ */
+function foldBacktestResult(state: VibeTradingState, data: any, options: ProjectionOptions): VibeTradingState {
   const callId = String(data?.message?.toolCallId ?? data?.toolCallId ?? '')
   if (callId === '') return state
   const call = state.calls[callId]
   if (call === undefined) return state
   const key = String(call.turn)
-  const list = state.backtests[key]
-  if (list === undefined) {
-    const calls = { ...state.calls }
-    delete calls[callId]
-    return { ...state, calls }
-  }
-  const entry = list.find((candidate) => candidate.run === call.run)
-  if (entry === undefined) {
-    const calls = { ...state.calls }
-    delete calls[callId]
-    return { ...state, calls }
-  }
-  const settled: VibeBacktestRef = { ...entry }
-  const isError = data?.message?.isError === true || data?.error !== null && data?.error !== undefined
-  settled.status = isError ? 'error' : 'ok'
-  const parsed = safeJson(messageText(data))
-  if (parsed !== null && typeof parsed === 'object') {
-    if (parsed.status === 'error') settled.status = 'error'
-    if (parsed.status === 'ok') settled.status = 'ok'
-    if (typeof parsed.run_dir === 'string') {
-      const run = runKeyOf(parsed.run_dir)
-      if (run !== null) settled.run = run
+
+  const text = messageText(data)
+  const parsed = safeJson(text)
+  const parsedObject =
+    parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, any>)
+      : null
+
+  let list = state.backtests[key]
+  let run = call.run
+  let entry = list?.find((candidate) => candidate.run === run)
+  if (run === '' || entry === undefined) {
+    if (run === '' && parsedObject !== null) {
+      const fromResult = runKeyOf(parsedObject.run_dir, options.runsRoot, options.cwd)
+      if (fromResult !== null) {
+        run = fromResult
+        const existing = list ?? []
+        entry = existing.find((candidate) => candidate.run === run)
+        if (entry === undefined) {
+          entry = { run, title: path.basename(run), status: 'called' }
+          list = [...existing.filter((candidate) => candidate.run !== run), entry].slice(-6)
+        }
+      }
     }
-    const summary = parsed.summary
+    if (entry === undefined || list === undefined) {
+      const calls = { ...state.calls }
+      delete calls[callId]
+      return { ...state, calls }
+    }
+  }
+
+  const settled: VibeBacktestRef = { ...entry }
+  const isError =
+    data?.message?.isError === true ||
+    (data?.error !== null && data?.error !== undefined) ||
+    looksLikeToolFailure(text, false)
+  settled.status = isError ? 'error' : 'ok'
+  if (parsedObject !== null) {
+    if (parsedObject.status === 'error') settled.status = 'error'
+    if (parsedObject.status === 'ok' && !looksLikeToolFailure(text, false)) settled.status = 'ok'
+    const summary = parsedObject.summary
     if (summary !== null && typeof summary === 'object') {
       if (Array.isArray(summary.codes)) {
         const codes = summary.codes.filter((code: unknown) => typeof code === 'string').slice(0, 8)
@@ -354,7 +417,7 @@ function foldBacktestResult(state: VibeTradingState, data: any): VibeTradingStat
       if (metrics !== undefined) settled.metrics = metrics
     }
   }
-  const nextList = list.map((candidate) => (candidate.run === entry.run ? settled : candidate))
+  const nextList = list.map((candidate) => (candidate.run === run ? settled : candidate))
   const calls = { ...state.calls }
   delete calls[callId]
   return { ...state, backtests: { ...state.backtests, [key]: nextList }, calls }
@@ -366,11 +429,12 @@ function foldBacktestResult(state: VibeTradingState, data: any): VibeTradingStat
  * `apply` returns the same state reference for events it ignores, which is the
  * projection contract's no-change signal.
  *
- * @param options - `runsRoot` lets an absolute `run_dir` become the chart route's
- *   root-relative key; without it the run is shown by its basename.
+ * @param options - `runsRoot` + `cwd` turn an absolute/relative `run_dir` into
+ *   the chart route's root-relative key; without `runsRoot` only relative run
+ *   keys are accepted (an absolute `run_dir` yields no card).
  */
-export function vibeProjectionDefinition(options: { runsRoot?: string } = {}) {
-  const runsRoot = options.runsRoot
+export function vibeProjectionDefinition(options: ProjectionOptions = {}) {
+  const config: ProjectionOptions = { runsRoot: options.runsRoot, cwd: options.cwd }
   return {
     key: VIBE_PROJECTION_KEY,
     // v3: the disclosure-text fallback is source-gated so checkpoint messages
@@ -379,7 +443,10 @@ export function vibeProjectionDefinition(options: { runsRoot?: string } = {}) {
     // v4: a refused post-turn `off` no longer folds into `requested` (v3
     // checkpoints could carry "off" for a session whose tools stayed live).
     // v5: per-turn backtest refs (turnTail chart links) join the state.
-    stateVersion: 5,
+    // v6: nested run keys are preserved (no basename fallback), `vt_call`
+    // backtests fold, and a turn that ends with a still-pending backtest call
+    // marks its ref as error; drop stale v5 checkpoints.
+    stateVersion: 6,
     stateSchema: identitySchema,
     init: (): VibeTradingState => ({ requested: null, currentTurn: null, gate: {}, backtests: {}, calls: {} }),
     apply(state: VibeTradingState, event: any): VibeTradingState {
@@ -419,15 +486,49 @@ export function vibeProjectionDefinition(options: { runsRoot?: string } = {}) {
           calls: pruneCalls(state.calls ?? {}, keepTurns),
         }
       }
+      // A turn closed with a backtest call still in flight: nothing will settle
+      // it anymore, so mark the ref as error and drop its pending-call entry
+      // (it used to stay `called` forever after a cancelled/failed turn).
+      if (event.type === 'turn/end') {
+        const turn = Number(event.data?.turn)
+        if (!Number.isFinite(turn) || turn <= 0) return state
+        const key = String(turn)
+        const list = state.backtests?.[key]
+        let changed = false
+        let nextBacktests = state.backtests
+        if (list !== undefined && list.some((entry) => entry.status === 'called')) {
+          nextBacktests = {
+            ...state.backtests,
+            [key]: list.map((entry) => (entry.status === 'called' ? { ...entry, status: 'error' as const } : entry)),
+          }
+          changed = true
+        }
+        const nextCalls: Record<string, { turn: number; run: string }> = {}
+        let callsChanged = false
+        for (const [callId, value] of Object.entries(state.calls ?? {})) {
+          if (value.turn === turn) {
+            callsChanged = true
+            continue
+          }
+          nextCalls[callId] = value
+        }
+        if (!changed && !callsChanged) return state
+        return {
+          ...state,
+          backtests: nextBacktests,
+          calls: callsChanged ? nextCalls : state.calls,
+        }
+      }
       // Backtest detection: a `backtest(run_dir=...)` call is recorded on the
       // spot (the link can appear as soon as the turn ends), and its result
       // settles the status plus the summary metrics shown next to the link.
       if (event.type === 'tool/call') {
-        if (String(event.data?.name ?? '') !== 'backtest') return state
-        return foldBacktestCall(state, event.data, runsRoot)
+        const target = callTarget(event.data)
+        if (target.tool !== 'backtest') return state
+        return foldBacktestCall(state, event.data, target.args, config)
       }
       if (event.type === 'tool/result') {
-        return foldBacktestResult(state, event.data)
+        return foldBacktestResult(state, event.data, config)
       }
       if (event.type === 'user/message') {
         if (state.currentTurn === null) return state
@@ -465,7 +566,7 @@ export function vibeProjectionDefinition(options: { runsRoot?: string } = {}) {
  */
 export async function registerVibeProjection(
   ctx: any,
-  options: { runsRoot?: string } = {},
+  options: ProjectionOptions = {},
 ): Promise<any | null> {
   try {
     const projections = ctx?.get?.('sessionProjections')

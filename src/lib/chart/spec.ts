@@ -14,7 +14,7 @@
  *
  * Heuristics never affect execution: this module only reads text.
  */
-import { normalizeDeclaredIndicators } from './declaration.js'
+import { indicatorId, normalizeDeclaredIndicators } from './declaration.js'
 import type { ChartIndicator, ChartSpec } from './types.js'
 
 interface Found {
@@ -32,8 +32,7 @@ const ROLLING = /\.rolling\(([\s\S]*?)\)\s*\.\s*(mean|std|max|min)\s*\(/g
 const SHIFT = /\.shift\(\s*([^)]+)\)/g
 const PCT_CHANGE = /\.pct_change\(\s*([^)]*)\)/g
 const EWM = /\.ewm\(\s*span\s*=\s*([^,)]+)/g
-const DECLARED = /CHART_INDICATORS\s*=\s*(\[[\s\S]*?\n\s*\])/
-const ARG_KEYWORD = /^(?:window|min_periods|period|lookback|span)\s*=\s*/i
+const ARG_KEYWORD = /^(?:window|min_periods|period|periods|lookback|span)\s*=\s*/i
 const NUMERIC_WRAPPER = /^(?:int|float|round)\(\s*([\s\S]*)\)$/
 const DICT_LOOKUP = /^(?:self\.)?[A-Za-z_][A-Za-z0-9_]*\s*\[\s*["']([^"']+)["']\s*\]$/
 const GETTER_LOOKUP = /^(?:self\.)?[A-Za-z_][A-Za-z0-9_]*\.get\(\s*["']([^"']+)["']\s*[,)]/
@@ -167,16 +166,9 @@ function collectConstants(logical: Array<{ text: string; lineNo: number }>): Map
   return constants
 }
 
-/** Indicator id from kind/window/params; stable across reloads. */
-function idOf(kind: string, window: number | undefined, params?: Record<string, number>): string {
-  if (params !== undefined) {
-    const suffix = Object.keys(params)
-      .sort()
-      .map((key) => `${key}${params[key]}`)
-      .join('-')
-    return `${kind}:${suffix}`
-  }
-  return window === undefined ? kind : `${kind}:${window}`
+/** Indicator id from kind/window/params; stable across reloads and shared with declarations. */
+function idOf(kind: ChartIndicator['kind'], window: number | undefined, params?: Record<string, number>): string {
+  return indicatorId(kind, window, params)
 }
 
 /**
@@ -210,10 +202,62 @@ function collectLogicalLines(lines: string[]): Array<{ text: string; lineNo: num
   }
   if (buffer !== '') out.push({ text: buffer, lineNo: startLine })
   return out
-}function parseDeclared(source: string): ChartIndicator[] | null {
-  const match = DECLARED.exec(source)
-  if (match === null) return null
-  let body = match[1]!
+}
+
+/**
+ * Extract the `[...]` literal assigned to `CHART_INDICATORS`, matching brackets
+ * while skipping strings and `#` comments. Handles the one-line form
+ * (`CHART_INDICATORS = [{"kind": "ma", "window": 20}]`) as well as the
+ * multi-line form the regex used to require.
+ */
+function findDeclaredList(source: string): string | null {
+  const candidate = /CHART_INDICATORS\s*=\s*\[/g
+  let match: RegExpExecArray | null
+  let start = -1
+  while ((match = candidate.exec(source)) !== null) {
+    // Ignore a commented-out assignment (`# CHART_INDICATORS = [...]`).
+    const lineStart = source.lastIndexOf('\n', match.index) + 1
+    if (source.slice(lineStart, match.index).includes('#')) continue
+    start = match.index + match[0].length - 1
+    break
+  }
+  if (start < 0) return null
+  let depth = 0
+  let quote: string | null = null
+  for (let index = start; index < source.length; index += 1) {
+    const char = source[index]!
+    if (quote !== null) {
+      if (char === '\\') {
+        index += 1
+        continue
+      }
+      if (char === quote) quote = null
+      continue
+    }
+    if (char === '#') {
+      const newline = source.indexOf('\n', index)
+      if (newline < 0) return null
+      index = newline
+      continue
+    }
+    if (char === '"' || char === "'") {
+      quote = char
+      continue
+    }
+    if (char === '[' || char === '{' || char === '(') depth += 1
+    else if (char === ']' || char === '}' || char === ')') {
+      depth -= 1
+      if (depth === 0) return source.slice(start, index + 1)
+    }
+  }
+  return null
+}
+
+/** Parse the literal `CHART_INDICATORS = [...]` declaration, keeping its warnings. */
+function parseDeclared(source: string): { indicators: ChartIndicator[]; warnings: string[] } | null {
+  const body = findDeclaredList(source)
+  if (body === null) return null
+  const converted = body
     .replace(/'([^'\\]*(?:\\.[^'\\]*)*)'/g, (_, inner: string) => JSON.stringify(inner.replace(/\\'/g, "'")))
     .replace(/\bTrue\b/g, 'true')
     .replace(/\bFalse\b/g, 'false')
@@ -221,13 +265,16 @@ function collectLogicalLines(lines: string[]): Array<{ text: string; lineNo: num
     .replace(/,\s*([\]}])/g, '$1')
   let parsed: unknown
   try {
-    parsed = JSON.parse(body)
+    parsed = JSON.parse(converted)
   } catch {
-    return null
+    return { indicators: [], warnings: ['CHART_INDICATORS 不是合法字面量，已回退到源码推断'] }
   }
   if (!Array.isArray(parsed) || parsed.length === 0) return null
   const normalized = normalizeDeclaredIndicators(parsed)
-  return normalized.indicators.length > 0 ? normalized.indicators : null
+  return {
+    indicators: normalized.indicators,
+    warnings: normalized.warnings.map((warning) => `CHART_INDICATORS ${warning}`),
+  }
 }
 
 /**
@@ -241,7 +288,7 @@ function collectLogicalLines(lines: string[]): Array<{ text: string; lineNo: num
 export function analyzeStrategySource(
   source: string,
   options: { strategyFile?: string | null; defaults?: boolean } = {},
-): { spec: ChartSpec; note: string } {
+): { spec: ChartSpec; note: string; warnings: string[] } {
   const physical = source.split(/\r?\n/)
   const logical = collectLogicalLines(physical)
   const constants = collectConstants(logical)
@@ -362,17 +409,23 @@ export function analyzeStrategySource(
   const declared = parseDeclared(source)
   let indicators: ChartIndicator[]
   let mode: ChartSpec['mode']
-  if (declared !== null) {
-    indicators = declared
+  const warnings: string[] = []
+  if (declared !== null && declared.indicators.length > 0) {
+    indicators = declared.indicators
     mode = 'declared'
+    warnings.push(...declared.warnings)
   } else {
-    indicators = found
-      .sort((left, right) => right.rank - left.rank || left.line - right.line)
-      .slice(0, MAX_INDICATORS)
-      .map((entry) => ({
-        ...entry.indicator,
-        evidence: { line: entry.line, text: entry.text.slice(0, 200) },
-      }))
+    if (declared !== null) warnings.push(...declared.warnings)
+    const ranked = found.sort((left, right) => right.rank - left.rank || left.line - right.line)
+    if (ranked.length > MAX_INDICATORS) {
+      // A declared list has its own cap warning from `normalizeDeclaredIndicators`;
+      // reaching this branch means the source inference list is the one used.
+      warnings.push(`从策略源码识别的指标超过 ${MAX_INDICATORS} 条，已忽略 ${ranked.length - MAX_INDICATORS} 条`)
+    }
+    indicators = ranked.slice(0, MAX_INDICATORS).map((entry) => ({
+      ...entry.indicator,
+      evidence: { line: entry.line, text: entry.text.slice(0, 200) },
+    }))
     mode = indicators.length > 0 ? 'inferred' : 'default'
   }
 
@@ -399,5 +452,6 @@ export function analyzeStrategySource(
       ...(mode === 'declared' ? { declaredIn: 'signal_engine.py' as const } : {}),
     },
     note,
+    warnings,
   }
 }

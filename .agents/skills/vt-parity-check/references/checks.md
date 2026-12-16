@@ -32,6 +32,8 @@
 1. **新增/改名/删除技能**：`scan.py` 的 `SKILL01/03` 会报差异；对新增技能判断：
    - 是否引用新工具（新工具是否在 advertised 集合）？
    - 是否要求本地执行（`pip install` / `python scripts/` / `bash(...)`）？若是，按 bridge 的口径（不执行、转述/交用户）处理。
+   - 注意：仓库 `skills/` 下的**插件自带技能**（当前 `vibe-trading-chart`）是预期额外项，不属于上游技能；
+     `scan.py` 不计入 SKILL01，但若它没出现在 worker `skills/list` 会报 `SKILL01b`。
 2. **加载协议抽查**（升级后必做 2 个）：任选一个长技能，验证 outline → `section` → `offset` 翻页仍工作；重名 section 是否仍报候选。
    命令（真实 worker，只读）：
    ```powershell

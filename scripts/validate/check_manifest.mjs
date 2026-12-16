@@ -121,6 +121,22 @@ function stripJsComments(source) {
   return out
 }
 
+/** Minimal YAML frontmatter reader for SKILL.md files (top-level scalar keys). */
+function parseSkillFrontmatter(text) {
+  if (!text.startsWith('---')) return null
+  const end = text.indexOf('\n---', 3)
+  if (end < 0) return null
+  const meta = {}
+  for (const line of text.slice(3, end).split(/\r?\n/)) {
+    if (line.trim() === '' || /^\s/.test(line) || !line.includes(':')) continue
+    const index = line.indexOf(':')
+    const key = line.slice(0, index).trim()
+    const value = line.slice(index + 1).trim().replace(/^['"]|['"]$/g, '')
+    if (key !== '') meta[key] = value
+  }
+  return meta
+}
+
 const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))
 
 check('package.json manifest', () => {
@@ -165,6 +181,37 @@ check('package.json manifest', () => {
   }
   const iconSize = statSync(path.join(root, 'icon.svg')).size
   must(iconSize > 0 && iconSize < 256 * 1024, `icon size ${iconSize} out of range`)
+})
+
+check('package publishing metadata', () => {
+  const files = (pkg.files ?? []).map((entry) => String(entry).replace(/\/+$/, ''))
+  for (const required of ['skills', 'THIRD-PARTY-NOTICES.md']) {
+    must(files.includes(required), `package.json "files" must include ${required}`)
+  }
+  const typecheck = pkg.scripts?.typecheck
+  must(
+    typeof typecheck === 'string' && typecheck.includes('tsconfig.client.json'),
+    'package.json typecheck must include tsconfig.client.json (the client half is typechecked too)',
+  )
+})
+
+check('chart dependencies stay build-time and are noticed', () => {
+  const dev = pkg.devDependencies ?? {}
+  for (const name of ['lightweight-charts', '@types/react']) {
+    must(
+      typeof dev[name] === 'string' && dev[name].trim() !== '',
+      `package.json devDependencies.${name} missing (chart and client types must stay build-time only)`,
+    )
+  }
+  const runtimeDeps = Object.keys(pkg.dependencies ?? {})
+  must(
+    runtimeDeps.length === 0,
+    `package.json must not declare runtime dependencies (found: ${runtimeDeps.join(', ')}); the client bundle is built, not installed`,
+  )
+  const notices = readFileSync(path.join(root, 'THIRD-PARTY-NOTICES.md'), 'utf8')
+  for (const name of ['lightweight-charts', 'fancy-canvas']) {
+    must(notices.includes(name), `THIRD-PARTY-NOTICES.md must cover ${name}`)
+  }
 })
 
 check('cordis.patch.yml shape', () => {
@@ -331,6 +378,30 @@ check('worker script present', () => {
 
 check('prompt assets present', () => {
   for (const file of ['prompt/vibe-trading.md', 'prompt/bridge.md']) fileExists(file)
+})
+
+check('plugin skill assets', () => {
+  const skillsDir = path.join(root, 'skills')
+  must(existsSync(skillsDir) && statSync(skillsDir).isDirectory(), 'skills/ directory missing')
+  const dirs = readdirSync(skillsDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort()
+  must(dirs.length > 0, 'skills/ contains no plugin skill')
+  for (const dir of dirs) {
+    const skillFile = path.join(skillsDir, dir, 'SKILL.md')
+    must(existsSync(skillFile), `skills/${dir}/SKILL.md missing`)
+    const meta = parseSkillFrontmatter(readFileSync(skillFile, 'utf8'))
+    must(meta !== null, `skills/${dir}/SKILL.md must start with YAML frontmatter`)
+    must(typeof meta.name === 'string' && meta.name !== '', `skills/${dir}/SKILL.md frontmatter needs name`)
+    must(meta.name === dir, `skills/${dir}/SKILL.md frontmatter name must be ${dir}`)
+    must(
+      typeof meta.description === 'string' && meta.description !== '',
+      `skills/${dir}/SKILL.md frontmatter needs description`,
+    )
+    must(typeof meta.category === 'string' && meta.category !== '', `skills/${dir}/SKILL.md frontmatter needs category`)
+  }
+  must(dirs.includes('vibe-trading-chart'), 'skills/vibe-trading-chart/SKILL.md missing')
 })
 
 check('client half (composer chip) declared', () => {

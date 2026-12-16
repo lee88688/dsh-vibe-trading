@@ -5,12 +5,16 @@
  * the selected symbol. Anchors use the same time/price coordinates as the
  * candlestick series, so the drawings follow pan/zoom/resize automatically.
  */
-import type { ChartAnnotation } from '../../src/lib/chart/types'
+import type { ChartAnnotation, ChartTime } from '../../src/lib/chart/types.ts'
 
 interface AnnotationPalette {
   background: string
   text: string
   muted: string
+  accent?: string
+  up?: string
+  down?: string
+  warn?: string
 }
 
 const TONE_COLORS: Record<string, string> = {
@@ -22,7 +26,19 @@ const TONE_COLORS: Record<string, string> = {
 
 function colorOf(annotation: ChartAnnotation, palette: AnnotationPalette): string {
   const tone = annotation.tone ?? 'accent'
-  return tone === 'muted' ? palette.muted : (TONE_COLORS[tone] ?? TONE_COLORS.accent!)
+  if (tone === 'muted') return palette.muted
+  if (tone === 'success') return palette.up ?? TONE_COLORS.success!
+  if (tone === 'warn') return palette.warn ?? TONE_COLORS.warn!
+  return palette.accent ?? TONE_COLORS.accent!
+}
+
+/** Keep a label box inside the canvas: 2px left margin, 8px right margin. */
+export const LABEL_MARGIN = 2
+export const LABEL_RIGHT_GAP = 8
+
+export function clampLabelLeft(anchorX: number, labelWidth: number, mediaWidth: number): number {
+  const rightBound = Math.max(LABEL_MARGIN, mediaWidth - labelWidth - LABEL_RIGHT_GAP)
+  return Math.max(LABEL_MARGIN, Math.min(anchorX, rightBound))
 }
 
 function dashOf(annotation: ChartAnnotation): number[] {
@@ -52,7 +68,7 @@ function drawLabel(
   context.textAlign = 'left'
   const metrics = context.measureText(label)
   const height = 14
-  const left = Math.max(2, Math.min(x, mediaWidth - metrics.width - 8))
+  const left = clampLabelLeft(x, metrics.width, mediaWidth)
   const top = Math.max(1, Math.min(y - height / 2, mediaHeight - height - 1))
   context.globalAlpha = 0.86
   context.fillStyle = background
@@ -116,7 +132,7 @@ export function createAnnotationPrimitive(annotations: ChartAnnotation[], palett
               if (chart === undefined || chart === null || series === undefined || series === null) return
               target.useMediaCoordinateSpace(({ context, mediaSize }: any) => {
                 const timeScale = chart.timeScale()
-                const xFor = (time: string): number | null => {
+                const xFor = (time: ChartTime): number | null => {
                   const coordinate = timeScale.timeToCoordinate(time)
                   return coordinate === null ? null : Number(coordinate)
                 }
