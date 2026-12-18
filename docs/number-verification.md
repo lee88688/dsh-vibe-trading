@@ -54,29 +54,35 @@
 
 所以"心算一个数字"必然过不了：要么没声明（`undeclared-figure`），要么公式对不上。
 
-### 2.1 DSH 适配层补强（D36，2026-12-18）
+### 2.1 DSH 适配层安全撤回（D37，2026-12-18）
 
-上游 0.1.19 的 provenance 检查会按 draft 提到的每个 ticker，要求正文写出该 symbol **整个
-session 账本里所有已观测价格 source**；模型为核对数据额外显式切换一次 `source=`（或探测了
-`baostock` 等）后，即使最终回答只引用 `auto` 返回的腾讯/雅虎价格，也会被要求补写未被引用的
-`eastmoney`/`baostock`。这曾让一次真实回答在同一错误上消耗 87 次 `report_figures`。
-0.1.19 不能改上游包，DSH adapter 在 `grounding_adapter.py` 里做两项包装：
+D36 曾在 adapter 侧加了 provenance 收窄和可操作反馈，并为了处理跨标的 `derived` 被上游单
+symbol 锚定拒绝，引导模型用 `financial_rigor calc`/`quantlib_call` 计算后把工具返回值声明
+`observed`。后续代码审查、红队和真实会话发现两类问题，D37 已做安全撤回：
 
-- **provenance 收窄**：`_narrow_provenance_issues` 只保留当前声明真正引用到的价格证据来源/币种
-  （`observed` 按 ref 解析；`derived` 按公式操作数映射到已声明的 observed 值，再取其 ref；
-  `proposed` 按 ref；解析不到的 URL/回测产物别名忽略）。只做过交叉核对、没有被声明引用的
-  `eastmoney`/`baostock` 记录不再追溯；仍会在 `report_figures` 中检查被引用来源是否写出别名。
-  没有可解析引用时保持上游原行为（fail-closed）。
-- **可操作反馈**：issue 行保留上游 `message`，整段 provenance/币种问题排在 figure 问题之前；
-  数据源缺失直接列出 `tencent（腾讯）`、`eastmoney（东方财富/东财）` 等别名（从上游
-  `_SOURCE_ALIASES` 读取），最多展示 24 条且不再被前 12 条 figure 错误掩盖；连续两次完全相同的
-  拒绝返回 `repeat`/`retry_guard: same_rejection_repeated` 并提示停止复读。
-
-**跨标的/跨币种派生**仍受上游单 symbol 锚定限制：`55.66% | derived | ... |
-call-a, call-b` 这类 A/H 溢价或 H 股 × 汇率会返回 `no_symbol`/`operand_not_observed`。
-插件提示词与 hints 改为：用 `financial_rigor` `calc`（或 `quantlib_call`）计算，再把**工具实际
-返回的结果**按 `call-id::result` 声明为 `observed`（账本里它确实是工具值），或改成定性表述。
-不要宣称手算结果也是 `observed`；上游仍会拒绝手算与公式不一致。
+- **provenance 收窄是 fail-open**：旧实现只从提交的声明 `ref` 推断 relevant，再按全局
+  source/currency 集合相减。未被声明的引用价格、混合不可解析（字段式/URL/旧式/回测产物）的
+  ref、以及 `derived` 实际锚定另一 provider 的操作数都可能被漏掉来源或币种；0.5% 的近似操作数
+  匹配还会把另一 provider 的价格串成已声明来源。D37 删除 `_narrow_provenance_issues`/
+  `_relevant_price_records` 及 `_filter_issues` 的 ledger/declarations 参数，恢复上游原始行为：
+  **草稿提到某个 symbol 时，该 symbol 在本会话账本中所有 observed 价格来源与币种都要写出**，
+  未引用过的交叉核对/探测来源也不例外。D36 的 provenance 优先排序、`message`、来源别名、
+  24 条截断提示与 retry guard 保留，只把 retry/hints 里的 calc 建议改成分项展示或定性。
+- **`calc → observed` 是规范回归**：上游 validator 只检查数字等于所引工具结果，而
+  `financial_rigor`（所有子命令）与 `quantlib_call` 接受调用方 literal；旧提示词本禁止把计算值
+  声明 observed，D36 却把它改成官方 workaround。真实会话中 PE/溢价等计算值全改用 calc 结果
+  声明 observed（0 条 derived），其中部分输入 literal 不在本会话 observed 账本里。D37 在
+  adapter `ingest` 入口对**整个 `financial_rigor` 工具与 `quantlib_call` 工具**的返回不写入
+  证据账本：模型仍可看到返回值作为草稿算术，但这些结果不能作为 `observed` 证据或 `derived`
+  操作数。任何算术结果（无论心算还是工具算）都声明 `derived`，全部数据操作数须为本会话
+  observed；跨标的/跨币种汇总仍受单 symbol 锚定限制，只能分别展示 observed 分量并定性比较，
+  不再提供 calc→observed 逃逸。其他纯计算/回显工具的 allowlist 审计列为后续事项。
+- **既有 suppression 通道一并收紧**：`dates` 正则不再把 `1999.98`/`1296.29` 这类四位数小数当
+  日期；`code` 规则不再豁免 inline code 中的数值类 issue（fenced code 仍视为非财务代码）。
+  真正的日期、版本、URL 仍按各自规则忽略。
+- 验证：`check_grounding.py` 58/58（覆盖 calc/quantlib/verify_valuation 回显拒绝、未声明价格/
+  混合 ref/derived 串源 fail-closed、dates/code 误豁免、反馈/retry 与正常路径）；Node 测试保持
+  236。D36①③ 已被 D37 取代。
 
 ## 3. 第三层：让"计算"有工具可用
 

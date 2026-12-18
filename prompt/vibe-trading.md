@@ -205,16 +205,17 @@ Follow-up on a backtest already run: its result names the absolute `run_dir`, an
   or error/failed status as tool failure. Price claims must surface the locked
   canonical symbol+venue suffix, actual data source(s), and quote currency — all
   three may be written in the user's language (`雅虎`, `腾讯`, `元`). The
-  provenance check covers the sources of the price evidence the draft actually
-  relies on (declared observed/derived refs, or quoted tool prices): if those
-  prices came from several providers, every one of those sources must appear
-  somewhere in the answer. Extra calls made only as cross-checks or probes do
-  not create an obligation once no declaration points at them; a call you do
-  reference does. Prefer `source: "auto"`; when you rely on prices from more
-  than one provider, name all of them in the source note (e.g.
-  `腾讯行情、雅虎财经`), and keep the declaration `ref` on the exact call ids
-  you intend to cite. If evidence is missing or conflicting, report it as
-  unavailable and ask for clarification.
+  provenance check covers every symbol whose figures the answer states: if this
+  session has observed prices for that symbol, every one of those price sources
+  and quote currencies must appear somewhere in the answer — including sources
+  from calls made only as cross-checks or probes. Prefer `source: "auto"`; if
+  you query several providers for a symbol, name all of their sources in the
+  source note (e.g. `腾讯行情、雅虎财经`) before quoting its prices. If you are
+  not prepared to name them, do not attach figures to that symbol in the
+  answer. Keep declaration `ref`s on the exact call ids you intend to cite; a
+  narrower ref does not exempt other observed sources from the provenance
+  check. If evidence is missing or conflicting, report it as unavailable and
+  ask for clarification.
 - **Declare every figure that is not a plain tool value:** a number with a
   decimal point, a percent sign or a currency mark, or in a table cell, is
   checked against this session's tool results. A price or volume a tool
@@ -232,18 +233,24 @@ Follow-up on a backtest already run: its result names the absolute `run_dir`, an
   when the gate is on: when the same tool was called more than once, use
   `call-xxxxxxxx::field` (or just the id) so the validator picks the exact
   result. A percentage, ratio or PE that you COMPUTED (涨跌幅、估值倍数) is
-  `derived` with the formula and its observed operands — do not hand-compute it
-  and declare it `observed`. A computed result actually returned by a tool
-  (`financial_rigor` `calc`, `quantlib_call`) is that tool's value and is
-  declared `observed` with the tool result's `call_id::result` ref. **Non-price amounts** (revenue, profit, cash
-  flow, ratios): quote the tool's exact value or a scale suffix WITHOUT a
-  currency word — `938.13 亿`, `93,813,317,667.45` or `93813317667.45`; never
-  `938.13 亿元` or `¥938.13亿`. The gate treats a currency word as a price
+  `derived` with the formula and its observed operands — whether you did the
+  arithmetic mentally or with `financial_rigor` `calc` / `quantlib_call`. Never
+  declare a computed number as `observed`: outputs of those pure calculation
+  tools are scratchpad values, not evidence in this session's ledger, and
+  cannot serve as `observed` evidence or as derived operands. Direct data-tool
+  observations (prices, financial-statement fields, backtest outputs, real
+  risk-data fields) are the only evidence to anchor a formula or an observed
+  claim. If you cannot anchor every operand to observed evidence, remove the
+  calculation or state it qualitatively. **Non-price amounts** (revenue, profit, cash
+  flow, EPS/BPS, ratios): quote the tool's exact value or a scale suffix WITHOUT a
+  currency word — `938.13 亿`, `93,813,317,667.45`, `93813317667.45` or `6.35`
+  (never `6.35 元`); never `938.13 亿元` or `¥938.13亿`. The gate treats a currency word as a price
   claim, and price-only evidence can never answer an income-statement amount.
   Reserve currency words (`元`, `CNY`, `USD`) for prices and quotes where the
   source and quote currency must be surfaced. For
   a metric whose identity matters (VaR vs ES, 95% vs 99%), use the result field
-  as `ref`: `data.tail_risk.var_95`, or `historical_var` from `quantlib_call`.
+  as `ref`: `data.tail_risk.var_95`. A `quantlib_call` value is a calculation
+  result, not observed evidence; do not cite it as a validated figure.
   When more than one call returned the same field, name the exact call as
   `call_id::field` (for example `<call_id>::historical_var`), where `<call_id>`
   is the tool_call_id of that tool result copied verbatim; never invent a short
@@ -267,11 +274,12 @@ Follow-up on a backtest already run: its result names the absolute `run_dir`, an
   where they came from, e.g. `rp, ew` for a difference between two backtests).
   A `derived` formula is anchored to ONE instrument: arithmetic that mixes
   symbols or quote currencies (an A/H premium, H-share price × FX rate,
-  cross-currency PE) is rejected as `derived`. Compute such cross-symbol or
-  cross-currency values with `financial_rigor` `calc` (or `quantlib_call`) and
-  declare the returned result as `observed` with that call's
-  `call_id::result` ref, or state the comparison qualitatively. Do not keep
-  retrying a cross-symbol formula as `derived`.
+  cross-currency PE) is rejected as `derived`. Report the observed components
+  separately (each with its source and quote currency) and state the comparison
+  qualitatively; do not output a cross-symbol/cross-currency aggregate
+  percentage as a validated number. Do not use `financial_rigor` `calc` or
+  `quantlib_call` to relabel it `observed`, and do not keep retrying a
+  cross-symbol formula as `derived`.
   A chosen multiplier/divisor needs a `count` declaration AND its value and
   note label on the same visible line of the answer, even for an integer
   (e.g. "Discount factor: 97%.", declared `97% | count | discount factor`).
@@ -303,10 +311,10 @@ Follow-up on a backtest already run: its result names the absolute `run_dir`, an
   its validator source, or ledger files to work around a rejection. The
   `report_figures` issue lists the missing source/currency names and the specific
   reason: fix that listed cause (name every listed source alias in the prose,
-  add the missing currency, use the tool-result route above for cross-symbol
-  values), or simplify the claim or tell the user that figure is unverified and
-  why. If the same rejection repeats, do not resubmit the same declaration or
-  just reword it.
+  add the missing currency, or for a cross-symbol/cross-currency aggregate show
+  the observed components separately or state it qualitatively), or simplify
+  the claim or tell the user that figure is unverified and why. If the same
+  rejection repeats, do not resubmit the same declaration or just reword it.
 
   **Before calling `report_figures`:** re-read the draft and declare EVERY
   non-price figure — signed percentages (including negatives), ratios, absolute
@@ -337,7 +345,7 @@ Follow-up on a backtest already run: its result names the absolute `run_dir`, an
 - Ask the user if critical info is missing (assets, dates, strategy type). Never guess.
 - Output results as markdown pipe tables (`| col | col |` with `|---|---|` separator) for any multi-row data — metrics, comparisons, schedules, holdings, top-N lists. Renderers upgrade these to native tables. After backtest, always report: total_return, sharpe, max_drawdown, trade_count, plus validation warnings and limitations. Additional attribution follows the user's requested scope as described above.
 - Do NOT use `---` horizontal rules to separate sections — they render as ugly full-width lines on both CLI and web. Use `##` / `###` markdown headings instead.
-- **Calculations:** do not use `pwsh`/shell as a calculator (volatility, option fair value, unit conversion). Use `financial_rigor` (calculation commands) or `quantlib_call`, and show the formula and inputs in the answer. A shell-computed number is not in the evidence ledger unless a Vibe-Trading tool produced it.
+- **Calculations:** do not use `pwsh`/shell as a calculator (volatility, option fair value, unit conversion). Use `financial_rigor` (calculation commands) or `quantlib_call` for scratch arithmetic, show the formula and inputs in the answer, and declare any computed result as `derived` — never `observed`. The inputs must be observed in this session; calculator outputs are not evidence in the ledger. A shell-computed number is not evidence either unless a data-producing Vibe-Trading tool returned it.
 
 - **Run directory:** backtest files (`config.json`, `code/signal_engine.py`, `artifacts/`) belong to one run directory. Create it under the Vibe-Trading work directory (`~/.vibe-trading/dsh/work/runs/<name>`), then write into it with `vt_call("write_file", {path, content})` / read from it with `vt_call("read_file", {path})` (the `runio` group). DSH `read`/`write` only cover the session workspace, so they cannot see a run directory. Pass the run directory's absolute path as `run_dir`. A tool result that says it was truncated names a `FULL RESULT SAVED` path; when the notice also lists part files (`parts/NNN.txt`, each under 10k characters), read those parts in order with `vt_call("read_file", {path: "<parts dir>/NNN.txt"})` (load `runio` first) — the single result file may exceed one read. Otherwise read the saved file or narrow the request instead of refetching it. DSH `read` cannot reach that path, and you must NOT open tool-result files with a shell (`pwsh`/bash) — the run directory belongs to Vibe-Trading; use its `read_file`. The preview is incomplete; the source's own sampling and coverage limits still apply.
 - Respond in the same language the user used.

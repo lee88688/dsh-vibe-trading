@@ -146,10 +146,11 @@ pnpm verify:all   # 再加 docs/private/tools/pin/surface/worker/grounding
   带激活意图的会话会自动恢复，但进行中的 turn 仍可能收到 `unknown tool`。
 - **`off` 只能在第一轮前用。** 开始对话后撤销工具会让历史里的调用变成 `unknown tool`，并作废提示词
   缓存；需要不带 Vibe Trading 的会话就新建一个。
-- **门禁通常需要 2–4 轮修正。** 数值密集回答会反复调用 `report_figures`；provenance 只检查草稿声明
-  真正引用到的行情来源（未被引用的交叉核对/探测不追溯），A/H 溢价等跨标的或跨币种派生需用
-  `financial_rigor calc` 的返回结果声明 `observed` 或改定性。预算耗尽后降级为轮末披露面板，而不是静默
-  接受未核实数字。
+- **门禁通常需要 2–4 轮修正。** 数值密集回答会反复调用 `report_figures`；provenance 会要求写出
+  草稿提到的每个 symbol 在本会话中的全部 observed 行情来源和币种（包括交叉核对/探测来源）。
+  任何算术都不能用 `financial_rigor calc`/`quantlib_call` 的返回值冒充 `observed`；计算值必须
+  declared `derived` 且操作数为本会话 observed。A/H 溢价等跨标的或跨币种汇总无法按单 symbol 锚定，
+  应分项展示 observed 分量并定性比较。预算耗尽后降级为轮末披露面板，而不是静默接受未核实数字。
 - **数据源不是永远可用。** 部分数据源需要凭据、会限流，或从当前网络不可达。模型应明确说“未取到”，
   不能从记忆补数字。
 - **第三方斜杠命令显示面受限。** DSH 0.3.0-rc.2 不给非宿主命令画图标或本地化标题；`/vibe-trading`

@@ -37,8 +37,9 @@ export function createFiguresTool(grounding: any) {
       'Declare the figures your answer will cite and validate them before release. Submit "value | role | note | ref" ' +
       'lines (roles: observed/derived/proposed/cited/count) plus the exact draft answer; returns issues to fix, ' +
       'including the missing data-source/currency names when provenance fails. Derived formulas must stay within one symbol; ' +
-      'for cross-symbol or cross-currency math, compute with financial_rigor calc and declare that tool result as observed ' +
-      'with its call-id::result ref. ' +
+      'computed results are always derived, never observed, and their operands must be observed in this session. ' +
+      'financial_rigor calc and quantlib_call outputs are scratchpad values, not observed evidence. ' +
+      'For cross-symbol or cross-currency math, show the observed components separately or state the comparison qualitatively. ' +
       'Calling again with an empty figures list re-checks a draft against the declarations already recorded. ' +
       'Never print a figures code block in the answer itself.',
     parameters: FIGURES_PARAMETERS,
