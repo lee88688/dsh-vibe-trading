@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 import os
 import re
 import time
@@ -37,14 +36,17 @@ ROLES = ("observed", "derived", "proposed", "cited", "count")
 
 DEFAULT_BLOCK_LANGUAGE = "figures"
 
-# Mirrors ``src.agent.grounding.evidence._PRICE_FIELDS`` in the pinned
-# vibe-trading-ai release. Only these observed fields feed VT's price
-# provenance checks; keeping our narrowing in the same scope avoids demanding
-# provider names for financial-statement or other non-price evidence.
-_PRICE_FIELDS = frozenset({"open", "high", "low", "close", "adj_close", "price"})
-_PROVENANCE_CODES = frozenset({"data_source_not_surfaced", "currency_not_surfaced"})
 _FEEDBACK_ISSUE_LIMIT = 24
-_DECLARED_CLOSE_TOLERANCE = 0.005
+
+# These tools only evaluate caller-supplied literals or return echoes of
+# caller-supplied numbers. Their results are useful scratchpad values, but they
+# are not data observed by this session: accepting them as evidence lets a
+# model turn an invented number into an "observed" declaration. Keep them out
+# of the ledger entirely; matching on the whole tool (not only a command such
+# as financial_rigor.calc) also covers verify_valuation's price echo and
+# quantlib_call's arbitrary numeric inputs.
+_NON_EVIDENCE_TOOLS = frozenset({"financial_rigor", "quantlib_call"})
+_NUMERIC_CLAIM_CODES = frozenset({"numeric_claim_conflict", "numeric_claim_unavailable"})
 
 DEFAULT_IGNORE_RULES: dict[str, Any] = {
     "urls": True,
@@ -68,7 +70,9 @@ _TIME_RE = re.compile(r"^\d{1,2}:\d{2}(?::\d{2})?$")
 _UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 _HEX_RE = re.compile(r"^[0-9a-fA-F]{8,}$")
 _VERSION_TOKEN_RE = re.compile(r"v?\d+(?:\.\d+){2,}(?:[-+][0-9A-Za-z.-]+)?")
-_DATE_TOKEN_RE = re.compile(r"\d{4}[-/.]\d{1,2}(?:[-/.]\d{1,2})?")
+_DATE_TOKEN_RE = re.compile(
+    r"(?<!\d)\d{4}[-/.](?:0?[1-9]|1[0-2])(?:[-/.](?:0?[1-9]|[12]\d|3[01]))?(?!\d)"
+)
 _SECTION_TOKEN_RE = re.compile(r"(?:第|§)\s*\d+(?:\.\d+)*(?:\s*[条章节])?")
 
 
@@ -549,8 +553,6 @@ def _validate_declarations(
         validation.issues,
         content,
         ignore,
-        ledger=ledger,
-        declarations=current,
     )
     if index and current and issues:
         targets = _fallback_line_indexes(current, issues, index)
@@ -562,8 +564,6 @@ def _validate_declarations(
                 candidate_validation.issues,
                 candidate_content,
                 ignore,
-                ledger=ledger,
-                declarations=candidate,
             )
             if _is_improvement(issues, candidate_issues):
                 return (
@@ -738,6 +738,22 @@ class GroundingAdapter:
             result = json.dumps(result, ensure_ascii=False)
         call_id = str(params.get("call_id") or f"call-{uuid.uuid4().hex[:8]}")
         success = bool(params.get("success", True))
+        meta = self._meta.setdefault(session_id, {})
+        if tool_name in _NON_EVIDENCE_TOOLS:
+            # Pure calculators / literal echoes stay visible to the model as
+            # scratchpad output, but must not enter the evidence ledger. A
+            # caller-supplied literal is not an observation just because a
+            # tool multiplied it or repeated it under a named field.
+            meta["tool_results"] = int(meta.get("tool_results", 0)) + 1
+            return {
+                "ok": True,
+                "session_id": session_id,
+                "identity_status": ledger.identity_status,
+                "evidence_chars": len(result),
+                "tool_results": meta["tool_results"],
+                "evidence_recorded": False,
+                "evidence_skipped": "pure_computation",
+            }
         try:
             ledger.ingest_tool_result(
                 tool_name=tool_name,
@@ -766,7 +782,6 @@ class GroundingAdapter:
                 index = self._backtest_refs.setdefault(session_id, self._backtest_ref_index())
                 index.add(call_id, run_dir, run_id)
                 backtest_call = call_id
-        meta = self._meta.setdefault(session_id, {})
         meta["tool_results"] = int(meta.get("tool_results", 0)) + 1
         if backtest_call is not None:
             meta["backtest_refs"] = int(meta.get("backtest_refs", 0)) + 1
@@ -908,8 +923,8 @@ class GroundingAdapter:
                 payload["retry_guard"] = "same_rejection_repeated"
                 payload["text"] += (
                     f"\n同一组校验问题已连续出现第 {repeat} 次：不要继续提交同一组声明或只改措辞。"
-                    "请按上面的缺失来源/币种补齐正文；跨标的或跨币种计算用 financial_rigor calc "
-                    "等工具求出后，按其 call-id::result 声明 observed；无法核实就删除对应数字或改成定性表述。"
+                    "请按上面的缺失来源/币种/操作数原因补齐正文；不能由本会话 observed 操作数核实的数字，"
+                    "请删除或改成定性表述，不得用计算器输出冒充 observed。"
                 )
         return payload
 
@@ -961,10 +976,9 @@ class GroundingAdapter:
         correction = None
         if issues:
             try:
-                # ``_filter_issues`` may have narrowed or dropped adapter-level
-                # provenance findings (for example a missing provider that only
-                # came from an unreferenced cross-check). Keep the correction
-                # prompt consistent with the issues actually returned.
+                # ``_filter_issues`` may have suppressed non-financial numbers.
+                # Keep the correction prompt consistent with the issues actually
+                # returned.
                 if list(issues) != list(validation.issues):
                     try:
                         from dataclasses import replace
@@ -1123,236 +1137,10 @@ def _gate_details(validation: Any, issues: list[dict[str, Any]], suppressed: lis
     }
 
 
-def _declared_number(value: Any) -> float | None:
-    """Parse one declared value cell into a finite number for operand lookup."""
-    raw = str(value or "").strip().replace(",", "").replace("，", "").replace("％", "%")
-    raw = raw.replace("−", "-").replace("—", "-")
-    if raw.endswith("%"):
-        raw = raw[:-1].strip()
-    try:
-        number = float(raw)
-    except ValueError:
-        return None
-    return number if math.isfinite(number) else None
-
-
-def _observed_price_records(ledger: Any) -> list[Any]:
-    records = getattr(ledger, "_evidence", None)
-    if not isinstance(records, list):
-        return []
-    return [
-        record
-        for record in records
-        if getattr(record, "status", None) == "observed"
-        and getattr(record, "field", None) in _PRICE_FIELDS
-        and getattr(record, "value", None) is not None
-    ]
-
-
-def _resolve_declaration_token(
-    token: str,
-    price_records: Sequence[Any],
-    by_call: Mapping[str, Sequence[Any]],
-    symbols: set[str],
-    tools: set[str],
-) -> tuple[list[Any], str]:
-    """Resolve one ref token to observed price records.
-
-    Returns ``(records, kind)`` where kind is one of ``call``, ``symbol``,
-    ``tool`` or ``ignore``. Unknown tokens (URLs, artifact paths, free-form
-    aliases) are ignored for provenance narrowing rather than poisoning the
-    requirement; the normal numeric checks still validate the declaration.
-    """
-    token = token.strip().strip("`'\"")
-    if not token:
-        return [], "ignore"
-    lower = token.casefold()
-    if (
-        lower.startswith(("http://", "https://", "ftp://", "mailto:"))
-        or "/" in token
-        or "\\" in token
-        or token.startswith("~")
-    ):
-        return [], "ignore"
-    if "::" in token:
-        base, field = (part.strip() for part in token.split("::", 1))
-    else:
-        base, field = token, ""
-    if base in by_call:
-        if field:
-            leaf = field.rstrip("[]").rsplit(".", 1)[-1]
-            if leaf not in _PRICE_FIELDS and field not in _PRICE_FIELDS:
-                return [], "ignore"
-        return list(by_call[base]), "call"
-    if base in symbols:
-        return [record for record in price_records if getattr(record, "symbol", None) == base], "symbol"
-    if base in tools:
-        return [record for record in price_records if getattr(record, "tool", None) == base], "tool"
-    return [], "ignore"
-
-
-def _ref_tokens(ref: str) -> list[str]:
-    return [part.strip() for part in re.split(r"\s*[,;，；]\s*", ref or "") if part.strip()]
-
-
-def _relevant_price_records(ledger: Any, declarations: Sequence[str]) -> list[Any]:
-    """Observed price evidence the submitted declarations actually rely on.
-
-    VT's provenance check pools every observed price source for any symbol
-    mentioned in the draft — including calls the model made only as a
-    cross-check or diagnostic probe. The adapter keeps that rule for the
-    evidence the draft cites, but does not require a source that merely sits
-    in the session ledger unreferenced.
-    """
-    price_records = _observed_price_records(ledger)
-    if not price_records or not declarations:
-        return []
-    by_call: dict[str, list[Any]] = {}
-    symbols: set[str] = set()
-    tools: set[str] = set()
-    for record in price_records:
-        call_id = getattr(record, "call_id", None)
-        if call_id:
-            by_call.setdefault(str(call_id), []).append(record)
-        symbol = getattr(record, "symbol", None)
-        if symbol:
-            symbols.add(str(symbol))
-        tool = getattr(record, "tool", None)
-        if tool:
-            tools.add(str(tool))
-
-    parsed: list[tuple[str, str, str, str, str]] = []
-    for line in declarations:
-        columns = _declaration_columns(line)
-        if not columns:
-            continue
-        value, role, note, ref = columns
-        parsed.append((value, role.strip().lower(), note, ref, line))
-
-    def resolve_tokens(ref: str) -> tuple[list[Any], list[Any]]:
-        calls: list[Any] = []
-        symbols_or_tools: list[Any] = []
-        for token in _ref_tokens(ref):
-            records, kind = _resolve_declaration_token(token, price_records, by_call, symbols, tools)
-            if kind == "call":
-                calls.extend(records)
-            elif kind in ("symbol", "tool"):
-                symbols_or_tools.extend(records)
-        return calls, symbols_or_tools
-
-    relevant: list[Any] = []
-    seen_ids: set[int] = set()
-
-    def add(records: Sequence[Any]) -> None:
-        for record in records:
-            identity = id(record)
-            if identity not in seen_ids:
-                seen_ids.add(identity)
-                relevant.append(record)
-
-    observed_entries: list[tuple[float | None, list[Any]]] = []
-    for value, role, _note, ref, _line in parsed:
-        if role != "observed":
-            continue
-        calls, broad = resolve_tokens(ref)
-        records = calls + broad
-        number = _declared_number(value)
-        observed_entries.append((abs(number) if number is not None else None, records))
-        add(records)
-
-    for value, role, note, ref, _line in parsed:
-        if role == "derived":
-            operands: list[float] = []
-            try:
-                from src.agent.grounding.policies import _formula_in_note
-
-                evaluated = _formula_in_note(note)
-                if evaluated is not None:
-                    operands = [abs(float(operand)) for operand in evaluated[1]]
-            except Exception:
-                operands = []
-            operand_records: list[Any] = []
-            if operands:
-                for observed_value, records in observed_entries:
-                    if observed_value is None or not records:
-                        continue
-                    if any(
-                        abs(observed_value - operand)
-                        <= max(abs(operand) * _DECLARED_CLOSE_TOLERANCE, 1e-9)
-                        for operand in operands
-                    ):
-                        operand_records.extend(records)
-            calls, broad = resolve_tokens(ref)
-            if operand_records:
-                add(operand_records)
-                # Explicit call-id refs on a derivation can only narrow the
-                # scope further; symbol/tool refs are too broad to add sources
-                # when the operands already point at declared observations.
-                add(calls)
-            else:
-                add(calls or broad)
-        elif role == "proposed":
-            calls, broad = resolve_tokens(ref)
-            add(calls + broad)
-    return relevant
-
-
-def _narrow_provenance_issues(
-    ledger: Any,
-    declarations: Sequence[str],
-    issues: Sequence[Mapping[str, Any]],
-) -> list[Mapping[str, Any]]:
-    """Restrict provenance findings to sources/currencies the draft references."""
-    if not any(issue.get("code") in _PROVENANCE_CODES for issue in issues):
-        return list(issues)
-    relevant = _relevant_price_records(ledger, declarations)
-    if not relevant:
-        return list(issues)
-    considered_sources = {
-        str(getattr(record, "source"))
-        for record in relevant
-        if getattr(record, "source", None)
-    }
-    considered_currencies = {
-        str(getattr(record, "currency"))
-        for record in relevant
-        if getattr(record, "currency", None)
-    }
-    narrowed: list[Mapping[str, Any]] = []
-    for issue in issues:
-        code = issue.get("code")
-        if code == "data_source_not_surfaced":
-            missing = [str(item) for item in (issue.get("sources") or [])]
-            remaining = [source for source in missing if source in considered_sources]
-            if not remaining:
-                continue
-            if remaining != missing:
-                issue = dict(issue)
-                issue["sources"] = remaining
-                issue["message"] = "Price claims must name the actual data source: " + ", ".join(remaining) + "."
-            narrowed.append(issue)
-        elif code == "currency_not_surfaced":
-            missing = [str(item) for item in (issue.get("currencies") or [])]
-            remaining = [currency for currency in missing if currency in considered_currencies]
-            if not remaining:
-                continue
-            if remaining != missing:
-                issue = dict(issue)
-                issue["currencies"] = remaining
-                issue["message"] = "Price claims must name their quote currency: " + ", ".join(remaining) + "."
-            narrowed.append(issue)
-        else:
-            narrowed.append(issue)
-    return narrowed
-
-
 def _filter_issues(
     issues: list[dict[str, Any]],
     content: str,
     rules: Mapping[str, Any] | None,
-    *,
-    ledger: Any = None,
-    declarations: Sequence[str] = (),
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     merged = dict(DEFAULT_IGNORE_RULES)
     if isinstance(rules, Mapping):
@@ -1371,6 +1159,20 @@ def _filter_issues(
             except (TypeError, ValueError):
                 pass
         rule = _suppression_rule(content, text or str(issue.get("value") or ""), start, end, merged) if text else None
+        if rule == "code" and issue.get("code") in _NUMERIC_CLAIM_CODES:
+            # Backticks are formatting, not proof that a number is
+            # non-financial. Only a fenced code block keeps this exemption;
+            # inline-code prices still get checked. Other non-financial
+            # rules (versions, dates, URLs) may still apply to the token.
+            fenced = any(match.start() <= start and end <= match.end() for match in _FENCE_RE.finditer(content))
+            if not fenced:
+                rule = _suppression_rule(
+                    content,
+                    text or str(issue.get("value") or ""),
+                    start,
+                    end,
+                    {**merged, "code": False},
+                )
         if rule:
             suppressed.append(
                 {
@@ -1383,19 +1185,21 @@ def _filter_issues(
             )
             continue
         kept.append(issue)
-    if ledger is not None and declarations:
-        kept = list(_narrow_provenance_issues(ledger, declarations, kept))
     return kept, suppressed
 
 
 _FIX_HINTS = {
     "citation_not_visible": "cited/derived figures: write the source name in the SAME sentence as the number",
-    "not_in_referenced_call": "the ref must name the exact tool call (call_id), tool or backtest output that contains the value; artifact values need read_run_artifact / an artifact ref",
+    "not_in_referenced_call": (
+        "the ref must name the exact tool call (call_id), tool or backtest output that contains the value; "
+        "artifact values need read_run_artifact / an artifact ref. For a non-price financial-statement amount "
+        "(EPS, revenue, etc.), write the figure without a currency word (`6.35`, not `6.35 元`) so the "
+        "currency-marked price filter does not reject it"
+    ),
     "unknown_call_id": "the ref's left side names no call, tool or run of this session; copy an exact call id or use the run directory (full path when short names collide)",
     "ambiguous_field_ref": "several calls returned that field with different values; name the exact call_id::field",
     "field_ref_needs_call_id": "the ref names a tool, not one call; use call_id::field",
     "tail_risk_needs_field_ref": "name the tail-risk field (e.g. call_id::data.tail_risk.var_95) so the value cannot be confused with another measurement",
-    "operand_not_observed": "every operand of a derived formula must be an observed value declared in the list",
     "additive_operand_not_observed": "added/subtracted terms must each be observed; do not mix a cited number into arithmetic",
     "data_source_not_surfaced": "name every missing data source in the draft prose (all were observed for a symbol you priced)",
     "source_not_surfaced": "name every data source listed in the issue in the draft prose (aliases such as 腾讯/东方财富/雅虎 are accepted)",
@@ -1403,8 +1207,8 @@ _FIX_HINTS = {
     "figure_undeclared": "declare every non-price figure (signed %, ratio, amount, count) that appears in the draft",
     "value_mismatch": "the declared value differs from the tool value; quote the tool value or fix the formula",
     "formula_not_anchored": "derived notes must contain an arithmetic formula, not a description",
-    "no_symbol": "a derived formula must stay within one symbol; for cross-symbol or cross-currency math (A/H premium, FX conversion), compute it with financial_rigor calc / quantlib_call and declare that tool's returned result as observed with its call-id::result ref, or state it qualitatively",
-    "operand_not_observed": "every derived operand must be an observed value declared in the list; for cross-symbol/cross-currency math use financial_rigor calc and declare the tool result as observed with call-id::result",
+    "no_symbol": "a derived formula must stay within one symbol; for cross-symbol or cross-currency math (A/H premium, FX conversion), report the observed components separately or state the comparison qualitatively — do not relabel a calculator result as observed",
+    "operand_not_observed": "every derived operand must be an observed value declared in the list; if data is missing, fetch it, remove the calculation, or state it qualitatively — calculator output is not evidence",
     "unparseable_declaration": "use value | role | note | ref on one line; no markdown table cells inside a line",
     "no_evidence": "this figure has no matching tool result in this session; fetch it or remove the claim",
 }

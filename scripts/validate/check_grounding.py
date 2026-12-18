@@ -8,11 +8,7 @@ set and checks that:
 2. after ingesting a resolver result the symbol is locked;
 3. a normal ``get_market_data`` call is then allowed;
 4. an answer quoting a number with no evidence is rejected with a correction;
-5. a truthful answer passes;
-6. backtest refs work in both directions: summary run-directory refs fall back
-   to the backtest call id when the ledger cannot resolve them natively, while
-   artifact refs adopted through ``read_run_artifact`` stay as written (and are
-   never flattened into a bare call id).
+5. a truthful answer passes.
 
 Run with the project venv:
   uv run python scripts/validate/check_grounding.py
@@ -45,9 +41,13 @@ def _venv_python(base: Path) -> Path:
 
 VENV_PY = PY_OVERRIDE or (INSTALLED_PY if INSTALLED_PY.is_file() else _venv_python(DEV_VENV))
 WORKER = ROOT / "worker" / "vibe_trading_worker.py"
+
 # Runtime products (grounding ledgers, fixture runs) stay under the git-ignored
 # and check_private-skipped .tmp/ tree, and are removed after the run.
 WORK = ROOT / ".tmp" / "check-grounding-work"
+
+sys.path.insert(0, str(ROOT / "worker"))
+import grounding_adapter  # noqa: E402
 
 checks: list[tuple[str, bool, str]] = []
 
@@ -180,6 +180,54 @@ def _write_backtest_run(
         },
         "warnings": [],
     }
+
+
+
+def _ingest_quote(
+    worker: Worker,
+    session_id: str,
+    call_id: str,
+    symbol: str,
+    close: float,
+    source: str,
+    currency: str,
+    *,
+    open_: float | None = None,
+    high: float | None = None,
+    low: float | None = None,
+) -> dict:
+    """Ingest one synthetic observed quote into a grounding session."""
+    bar_open = close if open_ is None else open_
+    bar_high = max(close, bar_open) if high is None else high
+    bar_low = min(close, bar_open) if low is None else low
+    payload = {
+        symbol: [
+            {
+                "trade_date": "2026-12-17T00:00:00",
+                "open": bar_open,
+                "high": bar_high,
+                "low": bar_low,
+                "close": close,
+                "volume": 1000,
+            }
+        ],
+        "_provenance": {symbol: {"source": source, "quote_currency": currency}},
+    }
+    return worker.call(
+        "grounding/ingest",
+        {
+            "session_id": session_id,
+            "name": "get_market_data",
+            "arguments": {"codes": [symbol], "source": source},
+            "result": json.dumps(payload, ensure_ascii=False),
+            "call_id": call_id,
+            "success": True,
+        },
+    )
+
+
+def _issue_mentions(response: dict, needle: str) -> bool:
+    return needle in json.dumps(response.get("issues") or [], ensure_ascii=False)
 
 
 def main() -> int:
@@ -871,6 +919,7 @@ def main() -> int:
             f"field={narrow_ref} artifact={artifact_ref} file={file_ref}",
         )
 
+
         # --- multi-source provenance + cross-symbol derived guidance ---
         # Reproduces the failure shape of a cross-checked A/H comparison:
         # another provider's quote is in the ledger but not cited by the draft's
@@ -985,15 +1034,15 @@ def main() -> int:
         missing_issue_list = missing_sources.get("issues") or []
         missing_sources_text = str(missing_sources.get("text") or "")
         check(
-            "provenance names every missing referenced source (and drops unreferenced cross-check sources)",
+            "fail-closed provenance names every observed price source",
             missing_sources.get("ok") is False
             and len(missing_issue_list) == 1
             and missing_issue_list[0].get("code") == "data_source_not_surfaced"
-            and missing_issue_list[0].get("sources") == ["tencent", "yahoo"]
+            and missing_issue_list[0].get("sources") == ["eastmoney", "tencent", "yahoo"]
             and "data_source_not_surfaced" in missing_sources_text
             and "tencent（腾讯）" in missing_sources_text
             and "yahoo（雅虎）" in missing_sources_text
-            and "eastmoney" not in missing_sources_text,
+            and "eastmoney（东方财富/东财）" in missing_sources_text,
             f"issues={missing_issue_list} text={missing_sources_text[:300]}",
         )
         repeated = worker.call(
@@ -1009,6 +1058,17 @@ def main() -> int:
             and "同一组校验问题已连续出现第 2 次" in repeated_text,
             f"repeat={repeated.get('repeat')} guard={repeated.get('retry_guard')}",
         )
+        guard_text = repeated_text.split("同一组校验问题已连续出现", 1)[-1]
+        check(
+            "retry guard stops recommending calc results as observed",
+            repeated.get("ok") is False
+            and "financial_rigor" not in guard_text
+            and "quantlib_call" not in guard_text
+            and "call-id::result" not in guard_text
+            and ("定性" in guard_text or "qualitative" in guard_text.lower())
+            and ("不要" in guard_text or "不得" in guard_text or "do not" in guard_text.lower()),
+            f"guard_text={guard_text[:500]}",
+        )
         source_named_draft = (
             "中国移动A股（600941.SH）2026-12-17收盘价103.14元人民币（腾讯行情），"
             "H股（00941.HK）收报77.35港元（雅虎财经）。"
@@ -1018,8 +1078,14 @@ def main() -> int:
             {"session_id": prov_session, "figures": missing_figures, "draft": source_named_draft},
         )
         check(
-            "unreferenced cross-check source no longer blocks an observed-price draft",
-            source_named.get("ok") is True and not source_named.get("issues"),
+            "source_named_draft cannot hide the unreferenced eastmoney source (fail-closed)",
+            source_named.get("ok") is False
+            and any(
+                issue.get("code") == "data_source_not_surfaced"
+                and issue.get("sources") == ["eastmoney"]
+                for issue in (source_named.get("issues") or [])
+            )
+            and "eastmoney（东方财富/东财）" in str(source_named.get("text") or ""),
             f"issues={source_named.get('issues')}",
         )
         eastmoney_figures = [
@@ -1063,14 +1129,16 @@ def main() -> int:
         cross_derived_issues = cross_derived.get("issues") or []
         cross_derived_text = str(cross_derived.get("text") or "")
         check(
-            "cross-symbol derived failure carries the financial_rigor workaround hint",
+            "cross-symbol derived failure refuses the calc-as-observed workaround",
             cross_derived.get("ok") is False
             and any(
                 issue.get("reason") == "no_symbol" and issue.get("value") == "55.66%"
                 for issue in cross_derived_issues
             )
-            and "financial_rigor" in cross_derived_text
-            and "call-id::result" in cross_derived_text,
+            and "financial_rigor" not in cross_derived_text
+            and "quantlib_call" not in cross_derived_text
+            and "call-id::result" not in cross_derived_text
+            and ("qualitative" in cross_derived_text.lower() or "定性" in cross_derived_text),
             f"issues={cross_derived_issues}",
         )
         cross_fixed = worker.call(
@@ -1083,8 +1151,10 @@ def main() -> int:
             },
         )
         check(
-            "calculated cross-symbol result declared observed from the calc call passes",
-            cross_fixed.get("ok") is True and not cross_fixed.get("issues"),
+            "arithmetic calc result cannot be declared observed",
+            cross_fixed.get("ok") is False
+            and _issue_mentions(cross_fixed, "55.66")
+            and "数字声明校验通过" not in str(cross_fixed.get("text") or ""),
             f"issues={cross_fixed.get('issues')}",
         )
         final_cross = worker.call(
@@ -1092,10 +1162,647 @@ def main() -> int:
             {"session_id": prov_session, "content": cross_draft},
         )
         check(
-            "final validate keeps the narrowed provenance check",
-            final_cross.get("valid") is True,
-            f"issues={final_cross.get('issues')}",
+            "final validate rejects an arithmetic calc result declared observed",
+            final_cross.get("valid") is False,
+            f"valid={final_cross.get('valid')} issues={final_cross.get('issues')}",
         )
+
+        # --- test-first regressions: arithmetic results & fail-closed provenance ---
+        calc_session = "validate-arithmetic"
+        worker.call(
+            "grounding/create",
+            {"session_id": calc_session, "user_message": "这个策略的预期回报率是多少？"},
+        )
+        worker.call(
+            "grounding/ingest",
+            {
+                "session_id": calc_session,
+                "name": "financial_rigor",
+                "arguments": {"command": "calc", "expr": "4 * 100"},
+                "result": json.dumps(
+                    {"status": "ok", "command": "calc", "expr": "4 * 100", "result": 400},
+                    ensure_ascii=False,
+                ),
+                "call_id": "call-calc-arb",
+                "success": True,
+            },
+        )
+        calc_decl = worker.call(
+            "grounding/declare",
+            {
+                "session_id": calc_session,
+                "figures": ["400% | observed | 计算结果 | call-calc-arb::result"],
+                "draft": "预期回报率 400%。",
+            },
+        )
+        check(
+            "calc arithmetic result rejected as observed without evidence",
+            calc_decl.get("ok") is False
+            and _issue_mentions(calc_decl, "400")
+            and "数字声明校验通过" not in str(calc_decl.get("text") or ""),
+            f"issues={calc_decl.get('issues')}",
+        )
+        calc_final = worker.call(
+            "grounding/validate", {"session_id": calc_session, "content": "预期回报率 400%。"}
+        )
+        check(
+            "final validate rejects calc arithmetic result observed without evidence",
+            calc_final.get("valid") is False and _issue_mentions(calc_final, "400"),
+            f"valid={calc_final.get('valid')} issues={calc_final.get('issues')}",
+        )
+
+        calc_market_session = "validate-arithmetic-market"
+        worker.call(
+            "grounding/create",
+            {"session_id": calc_market_session, "user_message": "600941.SH 与 00941.HK 比价"},
+        )
+        _ingest_quote(worker, calc_market_session, "call-calc-mkt-a", "600941.SH", 103.14, "tencent", "CNY")
+        _ingest_quote(worker, calc_market_session, "call-calc-mkt-h", "00941.HK", 77.35, "yahoo", "HKD")
+        calc_expr = "123.45 * 5.669"
+        calc_result = 123.45 * 5.669
+        worker.call(
+            "grounding/ingest",
+            {
+                "session_id": calc_market_session,
+                "name": "financial_rigor",
+                "arguments": {"command": "calc", "expr": calc_expr},
+                "result": json.dumps(
+                    {"status": "ok", "command": "calc", "expr": calc_expr, "result": calc_result},
+                    ensure_ascii=False,
+                ),
+                "call_id": "call-calc-arb-market",
+                "success": True,
+            },
+        )
+        calc_market_draft = (
+            "600941.SH 收 103.14 元人民币（腾讯行情），00941.HK 收 77.35 港元（雅虎财经），"
+            "H 股相当于 699.84 元人民币。"
+        )
+        calc_market_figures = [
+            "103.14 | observed | A股收盘人民币 | call-calc-mkt-a",
+            "77.35 | observed | H股收盘港元 | call-calc-mkt-h",
+            "699.84 | observed | H股折算人民币：123.45 × 5.669 | call-calc-arb-market::result",
+        ]
+        calc_market_decl = worker.call(
+            "grounding/declare",
+            {
+                "session_id": calc_market_session,
+                "figures": calc_market_figures,
+                "draft": calc_market_draft,
+            },
+        )
+        check(
+            "calc arithmetic result rejected as observed even with price evidence",
+            calc_market_decl.get("ok") is False
+            and _issue_mentions(calc_market_decl, "699")
+            and "数字声明校验通过" not in str(calc_market_decl.get("text") or ""),
+            f"issues={calc_market_decl.get('issues')}",
+        )
+        calc_market_final = worker.call(
+            "grounding/validate",
+            {"session_id": calc_market_session, "content": calc_market_draft},
+        )
+        check(
+            "final validate rejects calc arithmetic observed with provenance satisfied",
+            calc_market_final.get("valid") is False and _issue_mentions(calc_market_final, "699"),
+            f"valid={calc_market_final.get('valid')} issues={calc_market_final.get('issues')}",
+        )
+
+        quantlib_session = "validate-quantlib-arithmetic"
+        worker.call(
+            "grounding/create",
+            {"session_id": quantlib_session, "user_message": "组合 VaR 是多少？"},
+        )
+        worker.call(
+            "grounding/ingest",
+            {
+                "session_id": quantlib_session,
+                "name": "quantlib_call",
+                "arguments": {
+                    "action": "call",
+                    "module": "risk",
+                    "function": "historical_var",
+                    "kwargs": {"returns": [0.01, -0.02, 0.005, -0.03, 0.015], "confidence": 0.95},
+                },
+                "result": json.dumps(
+                    {"ok": True, "module": "risk", "function": "historical_var", "result": 0.03},
+                    ensure_ascii=False,
+                ),
+                "call_id": "call-quantlib-arb",
+                "success": True,
+            },
+        )
+        quantlib_decl = worker.call(
+            "grounding/declare",
+            {
+                "session_id": quantlib_session,
+                "figures": ["3.00% | observed | VaR 工具输出 | call-quantlib-arb::result"],
+                "draft": "组合 VaR 为 3.00%。",
+            },
+        )
+        check(
+            "quantlib arithmetic result rejected as observed",
+            quantlib_decl.get("ok") is False
+            and _issue_mentions(quantlib_decl, "3.00")
+            and "数字声明校验通过" not in str(quantlib_decl.get("text") or ""),
+            f"issues={quantlib_decl.get('issues')}",
+        )
+        quantlib_final = worker.call(
+            "grounding/validate",
+            {"session_id": quantlib_session, "content": "组合 VaR 为 3.00%。"},
+        )
+        check(
+            "final validate rejects quantlib arithmetic result observed",
+            quantlib_final.get("valid") is False and _issue_mentions(quantlib_final, "3.00"),
+            f"valid={quantlib_final.get('valid')} issues={quantlib_final.get('issues')}",
+        )
+
+        undeclared_session = "validate-provenance-undeclared"
+        worker.call(
+            "grounding/create",
+            {"session_id": undeclared_session, "user_message": "600941.SH 与 00941.HK 报价"},
+        )
+        _ingest_quote(worker, undeclared_session, "call-undec-a", "600941.SH", 103.14, "tencent", "CNY")
+        _ingest_quote(worker, undeclared_session, "call-undec-h", "00941.HK", 77.35, "yahoo", "HKD")
+        undeclared_figures = ["77.35 | observed | 00941.HK 收盘港元 | call-undec-h"]
+        undeclared_draft = "600941.SH 收于 103.14。00941.HK 收于 77.35 港元（雅虎财经）。"
+        undeclared = worker.call(
+            "grounding/declare",
+            {
+                "session_id": undeclared_session,
+                "figures": undeclared_figures,
+                "draft": undeclared_draft,
+            },
+        )
+        undeclared_issues = undeclared.get("issues") or []
+        check(
+            "undeclared second price keeps source and currency obligations",
+            undeclared.get("ok") is False
+            and any(
+                issue.get("code") == "data_source_not_surfaced"
+                and "tencent" in (issue.get("sources") or [])
+                for issue in undeclared_issues
+            )
+            and any(
+                issue.get("code") == "currency_not_surfaced"
+                and "CNY" in (issue.get("currencies") or [])
+                for issue in undeclared_issues
+            ),
+            f"issues={undeclared_issues}",
+        )
+        undeclared_final = worker.call(
+            "grounding/validate",
+            {"session_id": undeclared_session, "content": undeclared_draft},
+        )
+        undeclared_final_issues = undeclared_final.get("issues") or []
+        check(
+            "final validate keeps undeclared price source and currency obligations",
+            undeclared_final.get("valid") is False
+            and any(
+                issue.get("code") == "data_source_not_surfaced"
+                and "tencent" in (issue.get("sources") or [])
+                for issue in undeclared_final_issues
+            )
+            and any(
+                issue.get("code") == "currency_not_surfaced"
+                and "CNY" in (issue.get("currencies") or [])
+                for issue in undeclared_final_issues
+            ),
+            f"valid={undeclared_final.get('valid')} issues={undeclared_final_issues}",
+        )
+        currency_missing = worker.call(
+            "grounding/declare",
+            {
+                "session_id": undeclared_session,
+                "figures": undeclared_figures,
+                "draft": "600941.SH 收于 103.14（腾讯行情）。00941.HK 收于 77.35 港元（雅虎财经）。",
+            },
+        )
+        check(
+            "undeclared price currency obligation survives when its source is named",
+            currency_missing.get("ok") is False
+            and any(
+                issue.get("code") == "currency_not_surfaced"
+                and "CNY" in (issue.get("currencies") or [])
+                for issue in (currency_missing.get("issues") or [])
+            ),
+            f"issues={currency_missing.get('issues')}",
+        )
+
+        misattributed_session = "validate-provenance-misattributed"
+        worker.call(
+            "grounding/create",
+            {"session_id": misattributed_session, "user_message": "600941.SH 最新价"},
+        )
+        _ingest_quote(worker, misattributed_session, "call-mis-t", "600941.SH", 103.14, "tencent", "CNY")
+        _ingest_quote(worker, misattributed_session, "call-mis-e", "600941.SH", 103.0, "eastmoney", "CNY")
+        misattributed_draft = "600941.SH 收于 103.14 元人民币（东方财富）。"
+        misattributed = worker.call(
+            "grounding/declare",
+            {
+                "session_id": misattributed_session,
+                "figures": ["103.0 | observed | A股收盘另一笔 | call-mis-e"],
+                "draft": misattributed_draft,
+            },
+        )
+        check(
+            "misattributed undeclared price keeps the actual provider requirement",
+            misattributed.get("ok") is False
+            and any(
+                issue.get("code") == "data_source_not_surfaced"
+                and "tencent" in (issue.get("sources") or [])
+                for issue in (misattributed.get("issues") or [])
+            ),
+            f"issues={misattributed.get('issues')}",
+        )
+        misattributed_final = worker.call(
+            "grounding/validate",
+            {"session_id": misattributed_session, "content": misattributed_draft},
+        )
+        check(
+            "final validate keeps misattributed price provider requirement",
+            misattributed_final.get("valid") is False
+            and any(
+                issue.get("code") == "data_source_not_surfaced"
+                and "tencent" in (issue.get("sources") or [])
+                for issue in (misattributed_final.get("issues") or [])
+            ),
+            f"valid={misattributed_final.get('valid')} issues={misattributed_final.get('issues')}",
+        )
+
+        mixed_session = "validate-provenance-mixed-url"
+        worker.call(
+            "grounding/create",
+            {"session_id": mixed_session, "user_message": "600941.SH 最新价"},
+        )
+        _ingest_quote(worker, mixed_session, "call-mix-t", "600941.SH", 103.14, "tencent", "CNY")
+        _ingest_quote(worker, mixed_session, "call-mix-e", "600941.SH", 103.0, "eastmoney", "CNY")
+        mixed_draft = "600941.SH 收于 103.14 元人民币（腾讯行情）。"
+        mixed_figures = [
+            "103.14 | observed | A股收盘 | call-mix-t",
+            "103.0 | observed | 另一笔 | https://example.invalid/grounding-data",
+        ]
+        mixed_url = worker.call(
+            "grounding/declare",
+            {"session_id": mixed_session, "figures": mixed_figures, "draft": mixed_draft},
+        )
+        check(
+            "mixed unresolvable URL ref does not drop eastmoney provenance",
+            mixed_url.get("ok") is False
+            and any(
+                issue.get("code") == "data_source_not_surfaced"
+                and "eastmoney" in (issue.get("sources") or [])
+                for issue in (mixed_url.get("issues") or [])
+            ),
+            f"issues={mixed_url.get('issues')}",
+        )
+        mixed_url_final = worker.call(
+            "grounding/validate", {"session_id": mixed_session, "content": mixed_draft}
+        )
+        check(
+            "final validate keeps provenance for mixed unresolvable URL ref",
+            mixed_url_final.get("valid") is False
+            and any(
+                issue.get("code") == "data_source_not_surfaced"
+                and "eastmoney" in (issue.get("sources") or [])
+                for issue in (mixed_url_final.get("issues") or [])
+            ),
+            f"valid={mixed_url_final.get('valid')} issues={mixed_url_final.get('issues')}",
+        )
+
+        mixed_field_session = "validate-provenance-mixed-field"
+        worker.call(
+            "grounding/create",
+            {"session_id": mixed_field_session, "user_message": "600941.SH 与 AAPL.US"},
+        )
+        _ingest_quote(worker, mixed_field_session, "call-mixf-t", "600941.SH", 103.14, "tencent", "CNY")
+        _ingest_quote(worker, mixed_field_session, "call-mixf-e", "600941.SH", 103.0, "eastmoney", "CNY")
+        _ingest_quote(worker, mixed_field_session, "call-mixf-aapl", "AAPL.US", 200.0, "yahoo", "USD")
+        mixed_field = worker.call(
+            "grounding/declare",
+            {
+                "session_id": mixed_field_session,
+                "figures": [
+                    "200.00 | observed | 苹果收盘美元 | call-mixf-aapl",
+                    "103.14 | observed | A股收盘 | call-mixf-t::volume",
+                ],
+                "draft": "AAPL.US 收于 200.00 美元（雅虎财经）。600941.SH 收于 103.14 元人民币（腾讯行情）。",
+            },
+        )
+        check(
+            "mixed non-price field ref keeps whole-draft provenance issue",
+            any(
+                issue.get("code") == "data_source_not_surfaced"
+                and "eastmoney" in (issue.get("sources") or [])
+                for issue in (mixed_field.get("issues") or [])
+            ),
+            f"issues={mixed_field.get('issues')}",
+        )
+
+        derived_approx_session = "validate-derived-approximate"
+        worker.call(
+            "grounding/create",
+            {"session_id": derived_approx_session, "user_message": "600941.SH 两源价差"},
+        )
+        _ingest_quote(worker, derived_approx_session, "call-der-t", "600941.SH", 103.14, "tencent", "CNY")
+        _ingest_quote(worker, derived_approx_session, "call-der-e", "600941.SH", 103.0, "eastmoney", "CNY")
+        derived_approx_draft = "600941.SH 收于 103.0 元人民币（东方财富），两源价差 0.136%。"
+        derived_approx = worker.call(
+            "grounding/declare",
+            {
+                "session_id": derived_approx_session,
+                "figures": [
+                    "103.0 | observed | A股收盘东方财富 | call-der-e",
+                    "0.136% | derived | (103.14/103.0-1)*100 | call-der-e",
+                ],
+                "draft": derived_approx_draft,
+            },
+        )
+        check(
+            "derived approximate operand cannot borrow only eastmoney provenance",
+            derived_approx.get("ok") is False
+            and any(
+                issue.get("code") == "data_source_not_surfaced"
+                and "tencent" in (issue.get("sources") or [])
+                for issue in (derived_approx.get("issues") or [])
+            ),
+            f"issues={derived_approx.get('issues')}",
+        )
+        derived_approx_final = worker.call(
+            "grounding/validate",
+            {"session_id": derived_approx_session, "content": derived_approx_draft},
+        )
+        check(
+            "final validate rejects derived approximate operand missing tencent",
+            derived_approx_final.get("valid") is False
+            and any(
+                issue.get("code") == "data_source_not_surfaced"
+                and "tencent" in (issue.get("sources") or [])
+                for issue in (derived_approx_final.get("issues") or [])
+            ),
+            f"valid={derived_approx_final.get('valid')} issues={derived_approx_final.get('issues')}",
+        )
+
+        derived_broad_session = "validate-derived-broad-ref"
+        worker.call(
+            "grounding/create",
+            {"session_id": derived_broad_session, "user_message": "600941.SH 两源价差"},
+        )
+        _ingest_quote(
+            worker,
+            derived_broad_session,
+            "call-broad-t",
+            "600941.SH",
+            103.14,
+            "tencent",
+            "CNY",
+            open_=100.0,
+        )
+        _ingest_quote(worker, derived_broad_session, "call-broad-e", "600941.SH", 103.0, "eastmoney", "CNY")
+        derived_broad_draft = "600941.SH 腾讯行情收于 103.14 元人民币，另一源报 103.0 元，日内涨幅 3.14%。"
+        derived_broad = worker.call(
+            "grounding/declare",
+            {
+                "session_id": derived_broad_session,
+                "figures": [
+                    "100.00 | observed | 腾讯open | call-broad-t",
+                    "103.14 | observed | 腾讯close | call-broad-t",
+                    "3.14% | derived | (103.14/100-1)*100 | 600941.SH",
+                ],
+                "draft": derived_broad_draft,
+            },
+        )
+        check(
+            "derived broad symbol ref keeps non-declared provider provenance",
+            derived_broad.get("ok") is False
+            and any(
+                issue.get("code") == "data_source_not_surfaced"
+                and "eastmoney" in (issue.get("sources") or [])
+                for issue in (derived_broad.get("issues") or [])
+            ),
+            f"issues={derived_broad.get('issues')}",
+        )
+        derived_broad_final = worker.call(
+            "grounding/validate",
+            {"session_id": derived_broad_session, "content": derived_broad_draft},
+        )
+        check(
+            "final validate keeps derived broad-ref provider provenance",
+            derived_broad_final.get("valid") is False
+            and any(
+                issue.get("code") == "data_source_not_surfaced"
+                and "eastmoney" in (issue.get("sources") or [])
+                for issue in (derived_broad_final.get("issues") or [])
+            ),
+            f"valid={derived_broad_final.get('valid')} issues={derived_broad_final.get('issues')}",
+        )
+
+        normal_session = "validate-normal-paths"
+        worker.call(
+            "grounding/create",
+            {"session_id": normal_session, "user_message": "600941.SH 最新价"},
+        )
+        _ingest_quote(worker, normal_session, "call-normal-t", "600941.SH", 103.14, "tencent", "CNY")
+        normal_draft = "600941.SH 收于 103.14 元人民币（腾讯行情）。"
+        normal_decl = worker.call(
+            "grounding/declare",
+            {
+                "session_id": normal_session,
+                "figures": ["103.14 | observed | 600941.SH 收盘，人民币 | call-normal-t"],
+                "draft": normal_draft,
+            },
+        )
+        normal_final = worker.call(
+            "grounding/validate", {"session_id": normal_session, "content": normal_draft}
+        )
+        check(
+            "observed price with named source and currency still passes",
+            normal_decl.get("ok") is True
+            and not (normal_decl.get("issues") or [])
+            and normal_final.get("valid") is True,
+            f"declare={normal_decl.get('issues')} final={normal_final.get('issues')}",
+        )
+
+        derived_ok_session = "validate-derived-normal"
+        worker.call(
+            "grounding/create",
+            {"session_id": derived_ok_session, "user_message": "600941.SH 两源价差"},
+        )
+        _ingest_quote(worker, derived_ok_session, "call-ok-t", "600941.SH", 103.14, "tencent", "CNY")
+        _ingest_quote(worker, derived_ok_session, "call-ok-e", "600941.SH", 103.0, "eastmoney", "CNY")
+        derived_ok_draft = "600941.SH 腾讯行情 103.14 元人民币，东方财富行情 103.0 元人民币，价差 0.136%。"
+        derived_ok = worker.call(
+            "grounding/declare",
+            {
+                "session_id": derived_ok_session,
+                "figures": [
+                    "103.14 | observed | A股收盘腾讯 | call-ok-t",
+                    "103.0 | observed | A股收盘东方财富 | call-ok-e",
+                    "0.136% | derived | (103.14/103.0-1)*100 | call-ok-t, call-ok-e",
+                ],
+                "draft": derived_ok_draft,
+            },
+        )
+        derived_ok_final = worker.call(
+            "grounding/validate", {"session_id": derived_ok_session, "content": derived_ok_draft}
+        )
+        check(
+            "same-symbol derived over exact observed operands still passes",
+            derived_ok.get("ok") is True
+            and not (derived_ok.get("issues") or [])
+            and derived_ok_final.get("valid") is True,
+            f"declare={derived_ok.get('issues')} final={derived_ok_final.get('issues')}",
+        )
+
+        # --- a calculator can return four-digit decimals too: the dates
+        # suppression rule must not hide a numeric-claim issue just because the
+        # value looks like "1999.98" / "1296.29". This also blocks the original
+        # red-team repro from sneaking through after calc evidence is removed.
+        calc_date_session = "validate-arithmetic-date"
+        worker.call(
+            "grounding/create",
+            {"session_id": calc_date_session, "user_message": "请给出一个目标价。"},
+        )
+        worker.call(
+            "grounding/ingest",
+            {
+                "session_id": calc_date_session,
+                "name": "financial_rigor",
+                "arguments": {"command": "calc", "expr": "(1000 + 234.56) * 1.05"},
+                "result": json.dumps(
+                    {
+                        "status": "ok",
+                        "command": "calc",
+                        "expr": "(1000 + 234.56) * 1.05",
+                        "result": 1296.288,
+                    },
+                    ensure_ascii=False,
+                ),
+                "call_id": "call-calc-date",
+                "success": True,
+            },
+        )
+        date_draft = "该公司的目标价为 1296.29。"
+        date_decl = worker.call(
+            "grounding/declare",
+            {
+                "session_id": calc_date_session,
+                "figures": ["1296.29 | observed | financial_rigor calc 输出 | call-calc-date::result"],
+                "draft": date_draft,
+            },
+        )
+        check(
+            "date-shaped arithmetic result rejected as observed without a dates suppression",
+            date_decl.get("ok") is False
+            and _issue_mentions(date_decl, "1296.29")
+            and not any(
+                item.get("rule") == "dates" and item.get("value") == "1296.29"
+                for item in (date_decl.get("suppressed") or [])
+            ),
+            f"declare={date_decl.get('issues')} suppressed={date_decl.get('suppressed')}",
+        )
+        date_final = worker.call(
+            "grounding/validate", {"session_id": calc_date_session, "content": date_draft}
+        )
+        check(
+            "final validate does not suppress a date-shaped arithmetic result",
+            date_final.get("valid") is False and _issue_mentions(date_final, "1296.29"),
+            f"valid={date_final.get('valid')} issues={date_final.get('issues')} suppressed={date_final.get('suppressed')}",
+        )
+
+        suppression_session = "validate-date-lookalike"
+        worker.call(
+            "grounding/create",
+            {"session_id": suppression_session, "user_message": "请分析 600941.SH。"},
+        )
+        date_like = worker.call(
+            "grounding/validate",
+            {"session_id": suppression_session, "content": "600941.SH 目标价 1999.98 元人民币。"},
+        )
+        check(
+            "date-like price is not suppressed by the non-financial dates rule",
+            date_like.get("valid") is False and _issue_mentions(date_like, "1999.98"),
+            f"valid={date_like.get('valid')} issues={date_like.get('issues')} suppressed={date_like.get('suppressed')}",
+        )
+
+        inline_code_session = "validate-inline-code-number"
+        worker.call(
+            "grounding/create",
+            {"session_id": inline_code_session, "user_message": "请分析 AAPL.US 的最新价。"},
+        )
+        inline_code_draft = "AAPL.US 最新价为 `999.99` 美元。"
+        inline_code_decl = worker.call(
+            "grounding/declare",
+            {
+                "session_id": inline_code_session,
+                "figures": ["999.99 | observed | AAPL.US 最新价 | call-missing-999::close"],
+                "draft": inline_code_draft,
+            },
+        )
+        check(
+            "inline-code numeric claim is not suppressed by the code rule",
+            inline_code_decl.get("ok") is False
+            and _issue_mentions(inline_code_decl, "999.99")
+            and not any(
+                item.get("rule") == "code" and item.get("value") == "999.99"
+                for item in (inline_code_decl.get("suppressed") or [])
+            ),
+            f"declare={inline_code_decl.get('issues')} suppressed={inline_code_decl.get('suppressed')}",
+        )
+
+        # financial_rigor is not only a calculator: its other commands also
+        # echo caller-supplied numbers. Blocking only `calc` would leave this
+        # path to observed price evidence open.
+        rig_echo_session = "validate-financial-rigor-echo"
+        worker.call(
+            "grounding/create",
+            {"session_id": rig_echo_session, "user_message": "Analyze AAPL.US."},
+        )
+        _ingest_quote(worker, rig_echo_session, "call-rig-quote", "AAPL.US", 100.0, "yahoo", "USD")
+        worker.call(
+            "grounding/ingest",
+            {
+                "session_id": rig_echo_session,
+                "name": "financial_rigor",
+                "arguments": {"command": "verify_valuation", "price": 123.45, "eps": 4.56},
+                "result": json.dumps(
+                    {
+                        "status": "ok",
+                        "command": "verify_valuation",
+                        "price": 123.45,
+                        "metrics": {"PE": 27.0714},
+                    },
+                    ensure_ascii=False,
+                ),
+                "call_id": "call-rig-echo",
+                "success": True,
+            },
+        )
+        rig_echo_draft = (
+            "AAPL.US latest price is 123.45, sources yahoo and financial_rigor; quote currency USD."
+        )
+        rig_echo_decl = worker.call(
+            "grounding/declare",
+            {
+                "session_id": rig_echo_session,
+                "figures": ["123.45 | observed | latest price | call-rig-echo::price"],
+                "draft": rig_echo_draft,
+            },
+        )
+        check(
+            "financial_rigor non-calc echo result rejected as observed",
+            rig_echo_decl.get("ok") is False and _issue_mentions(rig_echo_decl, "123.45"),
+            f"issues={rig_echo_decl.get('issues')}",
+        )
+        rig_echo_final = worker.call(
+            "grounding/validate", {"session_id": rig_echo_session, "content": rig_echo_draft}
+        )
+        check(
+            "final validate rejects financial_rigor non-calc echo result as observed",
+            rig_echo_final.get("valid") is False and _issue_mentions(rig_echo_final, "123.45"),
+            f"valid={rig_echo_final.get('valid')} issues={rig_echo_final.get('issues')}",
+        )
+
         feedback_lines = grounding_adapter._feedback_lines(
             [
                 {
@@ -1129,6 +1836,7 @@ def main() -> int:
         check("status", status.get("ok") is True, f"tools={status.get('tool_results')}")
 
         reset = worker.call("grounding/reset", {"session_id": session})
+        check("reset", reset.get("existed") is True)
         for extra_session in (
             ref_session,
             artifact_session,
@@ -1137,7 +1845,6 @@ def main() -> int:
             prov_session,
         ):
             worker.call("grounding/reset", {"session_id": extra_session})
-        check("reset", reset.get("existed") is True)
     finally:
         worker.close()
         shutil.rmtree(WORK, ignore_errors=True)

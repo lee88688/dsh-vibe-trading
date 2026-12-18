@@ -1,7 +1,7 @@
 # AGENTS.md — dsh-vibe-trading 跨会话交接
 
 > 给后续 session / 其他 agent 的最小必要上下文。先读本文件，再看 [docs/README.md](docs/README.md)（文档索引）；细节都在 `docs/`。
-> 最后更新：2026-12-18（数字门禁 provenance 收窄 + `report_figures` 可操作反馈 + 跨标的派生走 `financial_rigor calc` observed 指引，决策 D36；`check_grounding.py` 51/51，测试 440）。上一条 2026-12-16（回测图表分支审查修复：回测图表 host/client、文档、校验脚本、打包与 parity 对齐；决策 D30–D34；测试 440）。上一条 2026-12-15（合并 main：DSH 0.3.0-rc.2 适配（plugin-record 桥迁到 `dsh-session-store`、配置 seat 改按 bundle 名/行 key、`engines.dsh` 抬到 `>=0.3.0-rc.2`、Node 范围对齐 `^24.22.3 || >=26.13.1`；决策 D35）+ 客户端 TSX/esbuild 构建（D29）+ 回测图表（D30–D34）；当时测试 303）。上一条 2026-12-09（回测 ref 归一化：run 目录 ref 的 backtest call-id fallback，后续演进为 D34 的 native-first；决策 D34）。
+> 最后更新：2026-12-18（hotfix D37：撤回 D36 的 provenance 收窄与 `calc → observed` 指引，`financial_rigor`/`quantlib_call` 纯计算结果不再入证据账本，修复 dates/code 误豁免；`check_grounding.py` 78/78，测试 440）。上一条 2026-12-18（D36：数字门禁 provenance 收窄 + `report_figures` 可操作反馈 + 跨标的 calc observed 指引；已被 D37 取代）。上一条 2026-12-16（回测图表分支审查修复：回测图表 host/client、文档、校验脚本、打包与 parity 对齐；决策 D30–D34；测试 440）。上一条 2026-12-15（合并 main：DSH 0.3.0-rc.2 适配（plugin-record 桥迁到 `dsh-session-store`、配置 seat 改按 bundle 名/行 key、`engines.dsh` 抬到 `>=0.3.0-rc.2`、Node 范围对齐 `^24.22.3 || >=26.13.1`；决策 D35）+ 客户端 TSX/esbuild 构建（D29）+ 回测图表（D30–D34）；当时测试 303）。上一条 2026-12-09（回测 ref 归一化：run 目录 ref 的 backtest call-id fallback，后续演进为 D34 的 native-first；决策 D34）。
 > **公开 git 历史从 0.4.0 开始**（0.2.x–0.3.x 是公开前内部迭代；文中“0.2.7 起/0.3.x 起”是行为溯源，不是公开 tag）。
 
 ## 1. 项目是什么
@@ -44,7 +44,7 @@
 | 适配宿主 | DSH **0.3.0-rc.2**（实测/优化基线）；`engines.dsh = ">=0.3.0-rc.2"`（0.5.1 起，`check_manifest.mjs` 校验形态） |
 | 工具面 | worker **127 个工具**（118 registry + 9 virtual）、**9 个工具组**、advertised **≤89**（worker 面 88 + 本地 `report_figures`；本机缺凭据时目录 83）、未暴露 **39**（hidden 25 + DSH 替代 9 + 网关替代 1 + dropped 4）；90 份技能（含插件自带 `vibe-trading-chart`）。名称跟 VT agent 内部 registry 名（`pattern`/`options_pricing`/`options_payoff`），MCP 门面名只做映射；技能写入、shell、后台任务走 DSH 等价物。**逐工具清单见 [docs/tool-surface.md](docs/tool-surface.md)** |
 | 数字门禁 | **默认开启**（D18）；`report_figures` 工具化，正文不出现 figures 块；预算耗尽后默认只出轮末面板（`onFailure: panel`，D25） |
-| 本地基线 | `pnpm verify`（440 测试 + manifest）、`check_pin.mjs` 0 FAIL、`check_worker.py` 26/26（外网离线时可能少 1 项）、`check_grounding.py` 51/51 |
+| 本地基线 | `pnpm verify`（440 测试 + manifest）、`check_pin.mjs` 0 FAIL、`check_worker.py` 26/26（外网离线时可能少 1 项）、`check_grounding.py` 78/78 |
 
 改动历史看 `git log --oneline`；**任务/待办用 GitHub Issues**，本文件不维护任务清单。
 
@@ -61,9 +61,10 @@
 3. **非价格金额不能带货币词**：营收/利润/现金流写 `938.13 亿` 或 `93813317667.45`，**不要写**
    `938.13 亿元/¥/人民币`——带 currency 的 figure 只匹配 price-kind 证据，财报金额会判 no_evidence。
    价格/报价则必须写数据源+币种。
-4. **计算值要有依据**：手算的涨跌幅/PE/比率必须 declared derived（公式 + observed 操作数），不能声明
-   observed；跨标的/跨币种（A/H 溢价、H 股×汇率）过不了单 symbol 的 derived，先用 `financial_rigor calc` /
-   `quantlib_call` 算出，再按该调用 `call-id::result` 把**工具返回结果**声明 observed（D36）。
+4. **计算值必须 declared derived**：手算或用 `financial_rigor`/`quantlib_call` 算的涨跌幅/PE/比率都声明
+   derived（公式 + 本会话 observed 操作数），不能声明 observed；这两个纯计算工具的结果只是草稿值，不入证据
+   账本。跨标的/跨币种（A/H 溢价、H 股×汇率）过不了单 symbol 的 derived，只能分别展示有来源/币种的
+   observed 分量并定性比较，不得把 calc 结果改标 observed（D37）。
 5. **工具结果末尾有 `[tool_call_id: call-xxxxxxxx]`**（门禁开时）；同一工具多次调用时 ref 用
    `call_id::字段`。
 6. **不要用 shell（pwsh/bash）当计算器**：多步计算用 `financial_rigor` / `quantlib_call`。
@@ -174,7 +175,7 @@ pnpm hooks:install                        # commit-msg 钩子（conventional com
 pnpm release:plan                         # 预览自动发版会推出的版本（不发版）
 pnpm check:docs                           # 文档相对链接可达
 pnpm check:private                        # 个人内容/本机绝对路径扫描（denylist）
-pnpm check:grounding                      # 51/51
+pnpm check:grounding                      # 78/78
 pnpm check:worker                         # 26/26（需外网；本机 Yahoo 不可达 → 25/26，唯一 FAIL 是 stderr 告警检查）
 pnpm capture:surface                      # 更新 scripts/validate/worker-surface.json
 pnpm capture:mcp                          # 从 scripts/env/mcp-tools.json 生成 tracked 的 MCP 快照
@@ -217,9 +218,9 @@ node scripts/dev/command-smoke.mjs        # 命令冒烟（不写 profile）
 
 ## 8. 已知限制（非任务）
 
-- 数值密集回答要 2–4 轮 `report_figures` 修正（修复前 12–20 轮；provenance 只追溯当前声明引用到的价格
-  来源，未被引用的交叉核对/探测不追溯；跨标的/跨币种派生走 `financial_rigor calc` 的 observed 结果或定性）；
-  正文不会出现 figures 块；
+- 数值密集回答要 2–4 轮 `report_figures` 修正（修复前 12–20 轮；provenance 按上游要求追溯草稿提到
+  symbol 的全量 observed 价格来源/币种，D36 的收窄已撤回；`financial_rigor`/`quantlib_call` 输出不是
+  observed 证据，跨标的/跨币种汇总只展示 observed 分量或定性）；正文不会出现 figures 块；
 - 门禁面板明细走 `plugin:dsh-vibe-trading/gate` ignorable 插件记录（DSH 实验 API；桥不可用时回退到完整披露文本）；
   记录只在本机会话日志里，模型不可见，正文与前缀缓存不受影响；
 - 自动恢复只认 session 日志里的 `command/run on`（last-wins）；0.1.x 时代没有 `recordInput` 的旧会话无法推断；
