@@ -387,6 +387,9 @@ VT 最鲜明的 agent 特色：每个数字必须可追溯到本 session 的工�
 ```
 
 关闭时：`report_figures` 只登记声明，不做机械校验；打开时工具会先校验草稿，`turn-stopping` 再复核最终回答。
+adapter 额外收窄上游的 provenance：缺失数据源/币种只统计当前声明真正引用到的价格证据（未被引用的一次性
+交叉核对/数据源探测不追溯），并在 `report_figures` 反馈中列出缺失来源的名称/别名与整段问题（排在 figure
+问题前）；跨标的/跨币种派生按提示改用 `financial_rigor calc` 的 `call-id::result` 声明 `observed`（D36）。
 
 ## 8. 技能
 - **目录**：激活时由 `skills/list` 生成静态提示词段落（按类别分组；`skills.mode: "short"` 默认每条首句 ≤100 字符，≈1.8k tok；`full` 5k；`none` 不注入）。

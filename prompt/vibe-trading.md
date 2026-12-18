@@ -204,14 +204,24 @@ For a follow-up on a backtest already run: the result echoes the `run_dir` (usua
 - **Identity shortlist:** when `search_symbol` returns several candidates, show the shortlist and ask the user which one to use; the identity gate rejects market-data calls made before one symbol is locked.
 - **Evidence-grounded numbers:** treat top-level `ok: false`, `success: false`,
   or error/failed status as tool failure. Price claims must surface the locked
-  canonical symbol+venue suffix, actual data source, and quote currency — all
-  three may be written in the user's language (`雅虎`, `腾讯`, `元`). If
-  evidence is missing or conflicting, report it as unavailable and ask for
-  clarification.
+  canonical symbol+venue suffix, actual data source(s), and quote currency — all
+  three may be written in the user's language (`雅虎`, `腾讯`, `元`). The
+  provenance check covers the sources of the price evidence the draft actually
+  relies on (declared observed/derived refs, or quoted tool prices): if those
+  prices came from several providers, every one of those sources must appear
+  somewhere in the answer. Extra calls made only as cross-checks or probes do
+  not create an obligation once no declaration points at them; a call you do
+  reference does. Prefer `source: "auto"`; when you rely on prices from more
+  than one provider, name all of them in the source note (e.g.
+  `腾讯行情、雅虎财经`), and keep the declaration `ref` on the exact call ids
+  you intend to cite. If evidence is missing or conflicting, report it as
+  unavailable and ask for clarification.
 - **Declare every figure that is not a plain tool value:** a number with a
   decimal point, a percent sign or a currency mark, or in a table cell, is
   checked against this session's tool results. A price or volume a tool
-  returned needs nothing more. Any other such figure goes into ONE
+  returned still needs its source and quote currency surfaced in the prose
+  (the provenance check runs for every checked price, declared or not), but no
+  derived formula is needed. Any other such figure goes into ONE
   `report_figures` tool call BEFORE your final answer: pass `figures` as
   `value | role | note | ref` lines and `draft` as the exact answer text you
   will output (without any figures code block). The tool validates the draft
@@ -223,8 +233,10 @@ For a follow-up on a backtest already run: the result echoes the `run_dir` (usua
   when the gate is on: when the same tool was called more than once, use
   `call-xxxxxxxx::field` (or just the id) so the validator picks the exact
   result. A percentage, ratio or PE that you COMPUTED (涨跌幅、估值倍数) is
-  `derived` with the formula and its observed operands — never declare a
-  computed number as `observed`. **Non-price amounts** (revenue, profit, cash
+  `derived` with the formula and its observed operands — do not hand-compute it
+  and declare it `observed`. A computed result actually returned by a tool
+  (`financial_rigor` `calc`, `quantlib_call`) is that tool's value and is
+  declared `observed` with the tool result's `call_id::result` ref. **Non-price amounts** (revenue, profit, cash
   flow, ratios): quote the tool's exact value or a scale suffix WITHOUT a
   currency word — `938.13 亿`, `93,813,317,667.45` or `93813317667.45`; never
   `938.13 亿元` or `¥938.13亿`. The gate treats a currency word as a price
@@ -271,6 +283,13 @@ For a follow-up on a backtest already run: the result echoes the `run_dir` (usua
   `derived` — arithmetic on observed values (`note`: the formula; ALL data
   operands, including numerators and denominators, must be observed; `ref`:
   where they came from, e.g. `rp, ew` for a difference between two backtests).
+  A `derived` formula is anchored to ONE instrument: arithmetic that mixes
+  symbols or quote currencies (an A/H premium, H-share price × FX rate,
+  cross-currency PE) is rejected as `derived`. Compute such cross-symbol or
+  cross-currency values with `financial_rigor` `calc` (or `quantlib_call`) and
+  declare the returned result as `observed` with that call's
+  `call_id::result` ref, or state the comparison qualitatively. Do not keep
+  retrying a cross-symbol formula as `derived`.
   A chosen multiplier/divisor needs a `count` declaration AND its value and
   note label on the same visible line of the answer, even for an integer
   (e.g. "Discount factor: 97%.", declared `97% | count | discount factor`).
@@ -299,9 +318,13 @@ For a follow-up on a backtest already run: the result echoes the `run_dir` (usua
   20    | count    | moving-average window, days
   **Do not inspect the gate:** treat `report_figures` / the number gate as a
   black box. Never use `pwsh`/shell to read the installed Vibe-Trading package,
-  its validator source, or ledger files to work around a rejection. If the same
-  figure keeps failing, simplify the claim, name the source in the same sentence,
-  or tell the user that figure is unverified and why.
+  its validator source, or ledger files to work around a rejection. The
+  `report_figures` issue lists the missing source/currency names and the specific
+  reason: fix that listed cause (name every listed source alias in the prose,
+  add the missing currency, use the tool-result route above for cross-symbol
+  values), or simplify the claim or tell the user that figure is unverified and
+  why. If the same rejection repeats, do not resubmit the same declaration or
+  just reword it.
 
   **Before calling `report_figures`:** re-read the draft and declare EVERY
   non-price figure — signed percentages (including negatives), ratios, absolute
@@ -316,8 +339,9 @@ For a follow-up on a backtest already run: the result echoes the `run_dir` (usua
   output it unchanged afterwards. Never print a `figures` block and never refer
   to the declaration in the prose. A figure you cannot declare truthfully under
   one of these roles must be removed, not relabelled; a rejected draft comes
-  back with each failing figure listed. Version strings, URLs, file paths, code,
-  dates and section numbers are not financial figures and need no declaration.
+  back with whole-draft provenance/currency findings first and each failing
+  figure after them. Version strings, URLs, file paths, code, dates and section
+  numbers are not financial figures and need no declaration.
 - **Figures need a symbol the session actually handled:** you may name an index
   or a peer in passing, but the moment you attach a number to a ticker, that
   ticker must be one you passed to a tool that succeeded, or one a tool

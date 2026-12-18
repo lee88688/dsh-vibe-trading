@@ -12,6 +12,9 @@ test('report_figures declares the DSH tool contract (parameters + output)', () =
   assert.equal(tool.output.schema.type, 'string')
   assert.equal(typeof tool.output.render, 'function')
   assert.deepEqual(tool.output.render({}, 'hello'), [{ type: 'text', text: 'hello' }])
+  assert.match(tool.description, /missing data-source\/currency names/)
+  assert.match(tool.description, /Derived formulas must stay within one symbol/)
+  assert.match(tool.description, /financial_rigor calc/)
   assert.equal(typeof tool.execute, 'function')
   // DSH calls isConcurrencySafe as a predicate over the call arguments.
   assert.equal(typeof tool.isConcurrencySafe, 'function')

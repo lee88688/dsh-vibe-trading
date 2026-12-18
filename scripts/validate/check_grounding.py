@@ -871,6 +871,260 @@ def main() -> int:
             f"field={narrow_ref} artifact={artifact_ref} file={file_ref}",
         )
 
+        # --- multi-source provenance + cross-symbol derived guidance ---
+        # Reproduces the failure shape of a cross-checked A/H comparison:
+        # another provider's quote is in the ledger but not cited by the draft's
+        # declarations, so it must not poison every report_figures attempt.
+        prov_session = "validate-provenance"
+        worker.call(
+            "grounding/create",
+            {"session_id": prov_session, "user_message": "600941.SH 与 00941.HK 价差为什么这么大？"},
+        )
+        price_a = [
+            {
+                "trade_date": "2026-12-17T00:00:00",
+                "open": 103.16,
+                "high": 104.0,
+                "low": 102.15,
+                "close": 103.14,
+                "volume": 102102.0,
+            }
+        ]
+        price_h = [
+            {
+                "trade_date": "2026-12-17T00:00:00",
+                "open": 77.55,
+                "high": 77.7,
+                "low": 77.2,
+                "close": 77.35,
+                "volume": 12244673.0,
+            }
+        ]
+        price_fx = [
+            {
+                "trade_date": "2026-12-17T00:00:00",
+                "open": 0.8565,
+                "high": 0.8568,
+                "low": 0.8563,
+                "close": 0.856618,
+                "volume": 0.0,
+            }
+        ]
+        ingest_cases = [
+            (
+                "call-prov-a1",
+                "get_market_data",
+                {"codes": ["600941.SH", "00941.HK"], "source": "auto"},
+                {
+                    "600941.SH": price_a,
+                    "00941.HK": price_h,
+                    "_provenance": {
+                        "600941.SH": {"source": "tencent", "quote_currency": "CNY"},
+                        "00941.HK": {"source": "yahoo", "quote_currency": "HKD"},
+                    },
+                },
+            ),
+            (
+                "call-prov-a2",
+                "get_market_data",
+                {"codes": ["600941.SH", "00941.HK"], "source": "eastmoney"},
+                {
+                    "600941.SH": price_a,
+                    "00941.HK": price_h,
+                    "_provenance": {
+                        "600941.SH": {"source": "eastmoney", "quote_currency": "CNY"},
+                        "00941.HK": {"source": "eastmoney", "quote_currency": "HKD"},
+                    },
+                },
+            ),
+            (
+                "call-prov-a3",
+                "get_market_data",
+                {"codes": ["HKDCNY=X"], "source": "auto"},
+                {
+                    "HKDCNY=X": price_fx,
+                    "_provenance": {"HKDCNY=X": {"source": "yahoo", "quote_currency": "CNY"}},
+                },
+            ),
+            (
+                "call-prov-a4",
+                "financial_rigor",
+                {"command": "calc", "expr": "(103.14/(77.35*0.856618)-1)*100"},
+                {
+                    "status": "ok",
+                    "command": "calc",
+                    "expr": "(103.14/(77.35*0.856618)-1)*100",
+                    "result": 55.66092723417157,
+                },
+            ),
+        ]
+        for call_id, tool_name, arguments, payload in ingest_cases:
+            worker.call(
+                "grounding/ingest",
+                {
+                    "session_id": prov_session,
+                    "name": tool_name,
+                    "arguments": arguments,
+                    "result": json.dumps(payload, ensure_ascii=False),
+                    "call_id": call_id,
+                    "success": True,
+                },
+            )
+        missing_draft = (
+            "中国移动A股（600941.SH）2026-12-17收盘价103.14元，"
+            "H股（00941.HK）收报77.35港元。"
+        )
+        missing_figures = [
+            "103.14 | observed | 600941.SH 2026-12-17 收盘，人民币 | call-prov-a1",
+            "77.35 | observed | 00941.HK 2026-12-17 收盘，港元 | call-prov-a1",
+        ]
+        missing_sources = worker.call(
+            "grounding/declare",
+            {"session_id": prov_session, "figures": missing_figures, "draft": missing_draft},
+        )
+        missing_issue_list = missing_sources.get("issues") or []
+        missing_sources_text = str(missing_sources.get("text") or "")
+        check(
+            "provenance names every missing referenced source (and drops unreferenced cross-check sources)",
+            missing_sources.get("ok") is False
+            and len(missing_issue_list) == 1
+            and missing_issue_list[0].get("code") == "data_source_not_surfaced"
+            and missing_issue_list[0].get("sources") == ["tencent", "yahoo"]
+            and "data_source_not_surfaced" in missing_sources_text
+            and "tencent（腾讯）" in missing_sources_text
+            and "yahoo（雅虎）" in missing_sources_text
+            and "eastmoney" not in missing_sources_text,
+            f"issues={missing_issue_list} text={missing_sources_text[:300]}",
+        )
+        repeated = worker.call(
+            "grounding/declare",
+            {"session_id": prov_session, "figures": missing_figures, "draft": missing_draft},
+        )
+        repeated_text = str(repeated.get("text") or "")
+        check(
+            "repeated identical rejection triggers the retry guard",
+            repeated.get("ok") is False
+            and repeated.get("repeat") == 2
+            and repeated.get("retry_guard") == "same_rejection_repeated"
+            and "同一组校验问题已连续出现第 2 次" in repeated_text,
+            f"repeat={repeated.get('repeat')} guard={repeated.get('retry_guard')}",
+        )
+        source_named_draft = (
+            "中国移动A股（600941.SH）2026-12-17收盘价103.14元人民币（腾讯行情），"
+            "H股（00941.HK）收报77.35港元（雅虎财经）。"
+        )
+        source_named = worker.call(
+            "grounding/declare",
+            {"session_id": prov_session, "figures": missing_figures, "draft": source_named_draft},
+        )
+        check(
+            "unreferenced cross-check source no longer blocks an observed-price draft",
+            source_named.get("ok") is True and not source_named.get("issues"),
+            f"issues={source_named.get('issues')}",
+        )
+        eastmoney_figures = [
+            "103.14 | observed | 600941.SH 2026-12-17 收盘，人民币 | call-prov-a2",
+            "77.35 | observed | 00941.HK 2026-12-17 收盘，港元 | call-prov-a2",
+        ]
+        eastmoney_missing = worker.call(
+            "grounding/declare",
+            {"session_id": prov_session, "figures": eastmoney_figures, "draft": source_named_draft},
+        )
+        eastmoney_issues = eastmoney_missing.get("issues") or []
+        eastmoney_text = str(eastmoney_missing.get("text") or "")
+        check(
+            "a source that backs a referenced declaration is still required",
+            eastmoney_missing.get("ok") is False
+            and len(eastmoney_issues) == 1
+            and eastmoney_issues[0].get("sources") == ["eastmoney"]
+            and "eastmoney（东方财富/东财）" in eastmoney_text,
+            f"issues={eastmoney_issues}",
+        )
+
+        calc_base_figures = [
+            "103.14 | observed | 600941.SH 2026-12-17 收盘，人民币 | call-prov-a1",
+            "77.35 | observed | 00941.HK 2026-12-17 收盘，港元 | call-prov-a1",
+            "0.856618 | observed | HKDCNY=X 2026-12-17 收盘，港元兑人民币 | call-prov-a3",
+        ]
+        cross_draft = (
+            "中国移动A股（600941.SH）2026-12-17收盘价103.14元人民币（腾讯行情），"
+            "H股（00941.HK）收报77.35港元（雅虎财经），当日港元兑人民币汇率0.856618"
+            "（雅虎财经），A/H溢价55.66%。"
+        )
+        cross_derived = worker.call(
+            "grounding/declare",
+            {
+                "session_id": prov_session,
+                "figures": calc_base_figures
+                + ["55.66% | derived | (103.14/(77.35*0.856618)-1)*100 | call-prov-a1, call-prov-a3"],
+                "draft": cross_draft,
+            },
+        )
+        cross_derived_issues = cross_derived.get("issues") or []
+        cross_derived_text = str(cross_derived.get("text") or "")
+        check(
+            "cross-symbol derived failure carries the financial_rigor workaround hint",
+            cross_derived.get("ok") is False
+            and any(
+                issue.get("reason") == "no_symbol" and issue.get("value") == "55.66%"
+                for issue in cross_derived_issues
+            )
+            and "financial_rigor" in cross_derived_text
+            and "call-id::result" in cross_derived_text,
+            f"issues={cross_derived_issues}",
+        )
+        cross_fixed = worker.call(
+            "grounding/declare",
+            {
+                "session_id": prov_session,
+                "figures": calc_base_figures
+                + ["55.66% | observed | financial_rigor calc 输出的 A/H 溢价 | call-prov-a4::result"],
+                "draft": cross_draft,
+            },
+        )
+        check(
+            "calculated cross-symbol result declared observed from the calc call passes",
+            cross_fixed.get("ok") is True and not cross_fixed.get("issues"),
+            f"issues={cross_fixed.get('issues')}",
+        )
+        final_cross = worker.call(
+            "grounding/validate",
+            {"session_id": prov_session, "content": cross_draft},
+        )
+        check(
+            "final validate keeps the narrowed provenance check",
+            final_cross.get("valid") is True,
+            f"issues={final_cross.get('issues')}",
+        )
+        feedback_lines = grounding_adapter._feedback_lines(
+            [
+                {
+                    "code": "numeric_claim_conflict",
+                    "value": f"{index}.00",
+                    "reason": "no_evidence",
+                    "message": f"{index}.00 has no evidence.",
+                }
+                for index in range(1, 31)
+            ]
+            + [
+                {
+                    "code": "data_source_not_surfaced",
+                    "value": None,
+                    "reason": "source_not_surfaced",
+                    "sources": ["eastmoney"],
+                    "message": "Price claims must name the actual data source: eastmoney.",
+                }
+            ]
+        )
+        check(
+            "whole-draft provenance finding is listed before figure issues and survives truncation",
+            len(feedback_lines) == 25
+            and feedback_lines[0].startswith("- data_source_not_surfaced")
+            and "eastmoney（东方财富/东财）" in feedback_lines[0]
+            and "另有 7 处未展开" in feedback_lines[-1],
+            f"first={feedback_lines[0]} last={feedback_lines[-1]}",
+        )
+
         status = worker.call("grounding/status", {"session_id": session})
         check("status", status.get("ok") is True, f"tools={status.get('tool_results')}")
 
@@ -880,6 +1134,7 @@ def main() -> int:
             artifact_session,
             summary_session,
             conflict_session,
+            prov_session,
         ):
             worker.call("grounding/reset", {"session_id": extra_session})
         check("reset", reset.get("existed") is True)

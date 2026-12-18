@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import time
@@ -35,6 +36,15 @@ from typing import Any, Mapping, Sequence
 ROLES = ("observed", "derived", "proposed", "cited", "count")
 
 DEFAULT_BLOCK_LANGUAGE = "figures"
+
+# Mirrors ``src.agent.grounding.evidence._PRICE_FIELDS`` in the pinned
+# vibe-trading-ai release. Only these observed fields feed VT's price
+# provenance checks; keeping our narrowing in the same scope avoids demanding
+# provider names for financial-statement or other non-price evidence.
+_PRICE_FIELDS = frozenset({"open", "high", "low", "close", "adj_close", "price"})
+_PROVENANCE_CODES = frozenset({"data_source_not_surfaced", "currency_not_surfaced"})
+_FEEDBACK_ISSUE_LIMIT = 24
+_DECLARED_CLOSE_TOLERANCE = 0.005
 
 DEFAULT_IGNORE_RULES: dict[str, Any] = {
     "urls": True,
@@ -535,7 +545,13 @@ def _validate_declarations(
     current = list(declarations)
     content = _draft_content(draft, current)
     validation = ledger.validate_final_answer(content)
-    issues, suppressed = _filter_issues(validation.issues, content, ignore)
+    issues, suppressed = _filter_issues(
+        validation.issues,
+        content,
+        ignore,
+        ledger=ledger,
+        declarations=current,
+    )
     if index and current and issues:
         targets = _fallback_line_indexes(current, issues, index)
         candidate, changed = _apply_rewrites(current, targets, index)
@@ -543,7 +559,11 @@ def _validate_declarations(
             candidate_content = _draft_content(draft, candidate)
             candidate_validation = ledger.validate_final_answer(candidate_content)
             candidate_issues, candidate_suppressed = _filter_issues(
-                candidate_validation.issues, candidate_content, ignore
+                candidate_validation.issues,
+                candidate_content,
+                ignore,
+                ledger=ledger,
+                declarations=candidate,
             )
             if _is_improvement(issues, candidate_issues):
                 return (
@@ -591,6 +611,7 @@ class GroundingAdapter:
         self._declarations: dict[str, list[str]] = {}
         self._last_validated: dict[str, str] = {}
         self._suppressions: dict[str, list[dict[str, Any]]] = {}
+        self._declare_failures: dict[str, dict[str, Any]] = {}
         # Backtest run directories are the model-facing refs in the VT prompt.
         # Keep an index of the runs this session ran so run-directory refs can
         # fall back to the exact backtest call id when the ledger cannot resolve
@@ -626,6 +647,7 @@ class GroundingAdapter:
         self._declarations[session_id] = []
         self._last_validated.pop(session_id, None)
         self._suppressions[session_id] = []
+        self._declare_failures.pop(session_id, None)
         self._backtest_refs.pop(session_id, None)
         self._meta[session_id] = {
             "run_dir": str(target),
@@ -641,6 +663,7 @@ class GroundingAdapter:
         self._declarations.pop(session_id, None)
         self._last_validated.pop(session_id, None)
         self._suppressions.pop(session_id, None)
+        self._declare_failures.pop(session_id, None)
         self._backtest_refs.pop(session_id, None)
         return {"ok": True, "session_id": session_id, "existed": existed}
 
@@ -841,6 +864,11 @@ class GroundingAdapter:
         self._last_validated[session_id] = _sha256(draft)
         self._suppressions.setdefault(session_id, []).extend(suppressed)
         ok = len(issues) == 0
+        repeat = 0
+        if ok:
+            self._declare_failures.pop(session_id, None)
+        else:
+            repeat = self._record_declare_failure(session_id, issues)
         payload: dict[str, Any] = {
             "ok": ok,
             "recorded": submitted,
@@ -861,7 +889,7 @@ class GroundingAdapter:
         else:
             payload["text"] = (
                 f"数字声明校验未通过（{len(issues)} 处问题）：\n"
-                + "\n".join(_issue_line(issue) for issue in issues[:12])
+                + "\n".join(_feedback_lines(issues))
                 + (
                     "\n修正提示：\n"
                     + "\n".join(
@@ -875,7 +903,38 @@ class GroundingAdapter:
                 + _backtest_ref_hint(issues, ref_index)
                 + "\n修正数字或补充 observed/derived 依据后重新调用 report_figures；不要向用户输出这些数字的版本。"
             )
+            if repeat >= 2:
+                payload["repeat"] = repeat
+                payload["retry_guard"] = "same_rejection_repeated"
+                payload["text"] += (
+                    f"\n同一组校验问题已连续出现第 {repeat} 次：不要继续提交同一组声明或只改措辞。"
+                    "请按上面的缺失来源/币种补齐正文；跨标的或跨币种计算用 financial_rigor calc "
+                    "等工具求出后，按其 call-id::result 声明 observed；无法核实就删除对应数字或改成定性表述。"
+                )
         return payload
+
+    def _record_declare_failure(self, session_id: str, issues: Sequence[Mapping[str, Any]]) -> int:
+        signature = json.dumps(
+            sorted(
+                (
+                    {
+                        "code": issue.get("code"),
+                        "value": issue.get("value"),
+                        "reason": issue.get("reason"),
+                        "sources": sorted(str(item) for item in (issue.get("sources") or [])),
+                        "currencies": sorted(str(item) for item in (issue.get("currencies") or [])),
+                    }
+                    for issue in issues
+                ),
+                key=lambda item: json.dumps(item, ensure_ascii=False, sort_keys=True),
+            ),
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+        previous = self._declare_failures.get(session_id)
+        repeat = int(previous.get("count") or 1) + 1 if previous and previous.get("signature") == signature else 1
+        self._declare_failures[session_id] = {"signature": signature, "count": repeat}
+        return repeat
 
     def validate(self, params: Mapping[str, Any]) -> dict[str, Any]:
         session_id = str(params.get("session_id") or "").strip()
@@ -902,6 +961,17 @@ class GroundingAdapter:
         correction = None
         if issues:
             try:
+                # ``_filter_issues`` may have narrowed or dropped adapter-level
+                # provenance findings (for example a missing provider that only
+                # came from an unreferenced cross-check). Keep the correction
+                # prompt consistent with the issues actually returned.
+                if list(issues) != list(validation.issues):
+                    try:
+                        from dataclasses import replace
+
+                        validation = replace(validation, issues=list(issues))
+                    except Exception:
+                        pass
                 correction = _adapt_correction_prompt(ledger.correction_prompt(validation))
             except Exception:  # pragma: no cover - defensive
                 correction = "回答未通过数字核实，请修正后重新提交。"
@@ -1053,10 +1123,236 @@ def _gate_details(validation: Any, issues: list[dict[str, Any]], suppressed: lis
     }
 
 
+def _declared_number(value: Any) -> float | None:
+    """Parse one declared value cell into a finite number for operand lookup."""
+    raw = str(value or "").strip().replace(",", "").replace("，", "").replace("％", "%")
+    raw = raw.replace("−", "-").replace("—", "-")
+    if raw.endswith("%"):
+        raw = raw[:-1].strip()
+    try:
+        number = float(raw)
+    except ValueError:
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _observed_price_records(ledger: Any) -> list[Any]:
+    records = getattr(ledger, "_evidence", None)
+    if not isinstance(records, list):
+        return []
+    return [
+        record
+        for record in records
+        if getattr(record, "status", None) == "observed"
+        and getattr(record, "field", None) in _PRICE_FIELDS
+        and getattr(record, "value", None) is not None
+    ]
+
+
+def _resolve_declaration_token(
+    token: str,
+    price_records: Sequence[Any],
+    by_call: Mapping[str, Sequence[Any]],
+    symbols: set[str],
+    tools: set[str],
+) -> tuple[list[Any], str]:
+    """Resolve one ref token to observed price records.
+
+    Returns ``(records, kind)`` where kind is one of ``call``, ``symbol``,
+    ``tool`` or ``ignore``. Unknown tokens (URLs, artifact paths, free-form
+    aliases) are ignored for provenance narrowing rather than poisoning the
+    requirement; the normal numeric checks still validate the declaration.
+    """
+    token = token.strip().strip("`'\"")
+    if not token:
+        return [], "ignore"
+    lower = token.casefold()
+    if (
+        lower.startswith(("http://", "https://", "ftp://", "mailto:"))
+        or "/" in token
+        or "\\" in token
+        or token.startswith("~")
+    ):
+        return [], "ignore"
+    if "::" in token:
+        base, field = (part.strip() for part in token.split("::", 1))
+    else:
+        base, field = token, ""
+    if base in by_call:
+        if field:
+            leaf = field.rstrip("[]").rsplit(".", 1)[-1]
+            if leaf not in _PRICE_FIELDS and field not in _PRICE_FIELDS:
+                return [], "ignore"
+        return list(by_call[base]), "call"
+    if base in symbols:
+        return [record for record in price_records if getattr(record, "symbol", None) == base], "symbol"
+    if base in tools:
+        return [record for record in price_records if getattr(record, "tool", None) == base], "tool"
+    return [], "ignore"
+
+
+def _ref_tokens(ref: str) -> list[str]:
+    return [part.strip() for part in re.split(r"\s*[,;，；]\s*", ref or "") if part.strip()]
+
+
+def _relevant_price_records(ledger: Any, declarations: Sequence[str]) -> list[Any]:
+    """Observed price evidence the submitted declarations actually rely on.
+
+    VT's provenance check pools every observed price source for any symbol
+    mentioned in the draft — including calls the model made only as a
+    cross-check or diagnostic probe. The adapter keeps that rule for the
+    evidence the draft cites, but does not require a source that merely sits
+    in the session ledger unreferenced.
+    """
+    price_records = _observed_price_records(ledger)
+    if not price_records or not declarations:
+        return []
+    by_call: dict[str, list[Any]] = {}
+    symbols: set[str] = set()
+    tools: set[str] = set()
+    for record in price_records:
+        call_id = getattr(record, "call_id", None)
+        if call_id:
+            by_call.setdefault(str(call_id), []).append(record)
+        symbol = getattr(record, "symbol", None)
+        if symbol:
+            symbols.add(str(symbol))
+        tool = getattr(record, "tool", None)
+        if tool:
+            tools.add(str(tool))
+
+    parsed: list[tuple[str, str, str, str, str]] = []
+    for line in declarations:
+        columns = _declaration_columns(line)
+        if not columns:
+            continue
+        value, role, note, ref = columns
+        parsed.append((value, role.strip().lower(), note, ref, line))
+
+    def resolve_tokens(ref: str) -> tuple[list[Any], list[Any]]:
+        calls: list[Any] = []
+        symbols_or_tools: list[Any] = []
+        for token in _ref_tokens(ref):
+            records, kind = _resolve_declaration_token(token, price_records, by_call, symbols, tools)
+            if kind == "call":
+                calls.extend(records)
+            elif kind in ("symbol", "tool"):
+                symbols_or_tools.extend(records)
+        return calls, symbols_or_tools
+
+    relevant: list[Any] = []
+    seen_ids: set[int] = set()
+
+    def add(records: Sequence[Any]) -> None:
+        for record in records:
+            identity = id(record)
+            if identity not in seen_ids:
+                seen_ids.add(identity)
+                relevant.append(record)
+
+    observed_entries: list[tuple[float | None, list[Any]]] = []
+    for value, role, _note, ref, _line in parsed:
+        if role != "observed":
+            continue
+        calls, broad = resolve_tokens(ref)
+        records = calls + broad
+        number = _declared_number(value)
+        observed_entries.append((abs(number) if number is not None else None, records))
+        add(records)
+
+    for value, role, note, ref, _line in parsed:
+        if role == "derived":
+            operands: list[float] = []
+            try:
+                from src.agent.grounding.policies import _formula_in_note
+
+                evaluated = _formula_in_note(note)
+                if evaluated is not None:
+                    operands = [abs(float(operand)) for operand in evaluated[1]]
+            except Exception:
+                operands = []
+            operand_records: list[Any] = []
+            if operands:
+                for observed_value, records in observed_entries:
+                    if observed_value is None or not records:
+                        continue
+                    if any(
+                        abs(observed_value - operand)
+                        <= max(abs(operand) * _DECLARED_CLOSE_TOLERANCE, 1e-9)
+                        for operand in operands
+                    ):
+                        operand_records.extend(records)
+            calls, broad = resolve_tokens(ref)
+            if operand_records:
+                add(operand_records)
+                # Explicit call-id refs on a derivation can only narrow the
+                # scope further; symbol/tool refs are too broad to add sources
+                # when the operands already point at declared observations.
+                add(calls)
+            else:
+                add(calls or broad)
+        elif role == "proposed":
+            calls, broad = resolve_tokens(ref)
+            add(calls + broad)
+    return relevant
+
+
+def _narrow_provenance_issues(
+    ledger: Any,
+    declarations: Sequence[str],
+    issues: Sequence[Mapping[str, Any]],
+) -> list[Mapping[str, Any]]:
+    """Restrict provenance findings to sources/currencies the draft references."""
+    if not any(issue.get("code") in _PROVENANCE_CODES for issue in issues):
+        return list(issues)
+    relevant = _relevant_price_records(ledger, declarations)
+    if not relevant:
+        return list(issues)
+    considered_sources = {
+        str(getattr(record, "source"))
+        for record in relevant
+        if getattr(record, "source", None)
+    }
+    considered_currencies = {
+        str(getattr(record, "currency"))
+        for record in relevant
+        if getattr(record, "currency", None)
+    }
+    narrowed: list[Mapping[str, Any]] = []
+    for issue in issues:
+        code = issue.get("code")
+        if code == "data_source_not_surfaced":
+            missing = [str(item) for item in (issue.get("sources") or [])]
+            remaining = [source for source in missing if source in considered_sources]
+            if not remaining:
+                continue
+            if remaining != missing:
+                issue = dict(issue)
+                issue["sources"] = remaining
+                issue["message"] = "Price claims must name the actual data source: " + ", ".join(remaining) + "."
+            narrowed.append(issue)
+        elif code == "currency_not_surfaced":
+            missing = [str(item) for item in (issue.get("currencies") or [])]
+            remaining = [currency for currency in missing if currency in considered_currencies]
+            if not remaining:
+                continue
+            if remaining != missing:
+                issue = dict(issue)
+                issue["currencies"] = remaining
+                issue["message"] = "Price claims must name their quote currency: " + ", ".join(remaining) + "."
+            narrowed.append(issue)
+        else:
+            narrowed.append(issue)
+    return narrowed
+
+
 def _filter_issues(
     issues: list[dict[str, Any]],
     content: str,
     rules: Mapping[str, Any] | None,
+    *,
+    ledger: Any = None,
+    declarations: Sequence[str] = (),
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     merged = dict(DEFAULT_IGNORE_RULES)
     if isinstance(rules, Mapping):
@@ -1087,6 +1383,8 @@ def _filter_issues(
             )
             continue
         kept.append(issue)
+    if ledger is not None and declarations:
+        kept = list(_narrow_provenance_issues(ledger, declarations, kept))
     return kept, suppressed
 
 
@@ -1099,10 +1397,14 @@ _FIX_HINTS = {
     "tail_risk_needs_field_ref": "name the tail-risk field (e.g. call_id::data.tail_risk.var_95) so the value cannot be confused with another measurement",
     "operand_not_observed": "every operand of a derived formula must be an observed value declared in the list",
     "additive_operand_not_observed": "added/subtracted terms must each be observed; do not mix a cited number into arithmetic",
-    "data_source_not_surfaced": "price claims must surface the data source name and quote currency in the prose",
+    "data_source_not_surfaced": "name every missing data source in the draft prose (all were observed for a symbol you priced)",
+    "source_not_surfaced": "name every data source listed in the issue in the draft prose (aliases such as 腾讯/东方财富/雅虎 are accepted)",
+    "currency_not_surfaced": "name every quote currency listed in the issue in the draft prose (e.g. 人民币/元, 港元, USD)",
     "figure_undeclared": "declare every non-price figure (signed %, ratio, amount, count) that appears in the draft",
     "value_mismatch": "the declared value differs from the tool value; quote the tool value or fix the formula",
     "formula_not_anchored": "derived notes must contain an arithmetic formula, not a description",
+    "no_symbol": "a derived formula must stay within one symbol; for cross-symbol or cross-currency math (A/H premium, FX conversion), compute it with financial_rigor calc / quantlib_call and declare that tool's returned result as observed with its call-id::result ref, or state it qualitatively",
+    "operand_not_observed": "every derived operand must be an observed value declared in the list; for cross-symbol/cross-currency math use financial_rigor calc and declare the tool result as observed with call-id::result",
     "unparseable_declaration": "use value | role | note | ref on one line; no markdown table cells inside a line",
     "no_evidence": "this figure has no matching tool result in this session; fetch it or remove the claim",
 }
@@ -1115,6 +1417,65 @@ def _fix_hint(issue: Mapping[str, Any]) -> str:
     return ""
 
 
+def _source_label(source: Any) -> str:
+    key = str(source or "").strip()
+    if not key:
+        return key
+    try:
+        from src.agent.grounding.policies import _SOURCE_ALIASES
+
+        aliases = [
+            str(alias)
+            for alias in _SOURCE_ALIASES.get(key.casefold(), ())
+            if str(alias) and str(alias).casefold() != key.casefold()
+        ]
+    except Exception:
+        aliases = []
+    aliases = list(dict.fromkeys(aliases))
+    return f"{key}（{'/'.join(aliases)}）" if aliases else key
+
+
+def _currency_label(currency: Any) -> str:
+    key = str(currency or "").strip()
+    if not key:
+        return key
+    try:
+        from src.agent.grounding.policies import _CURRENCY_ALIASES
+
+        aliases = [
+            str(alias)
+            for alias in _CURRENCY_ALIASES.get(key.upper(), ())
+            if str(alias)
+            and str(alias).casefold() != key.casefold()
+            and not (str(alias).isascii() and len(str(alias)) <= 3)
+        ]
+    except Exception:
+        aliases = []
+    aliases = list(dict.fromkeys(aliases))
+    return f"{key}（{'/'.join(aliases)}）" if aliases else key
+
+
+def _provenance_detail(issue: Mapping[str, Any]) -> str:
+    code = issue.get("code")
+    if code == "data_source_not_surfaced":
+        missing = [str(item) for item in (issue.get("sources") or []) if str(item or "").strip()]
+        if missing:
+            return (
+                "missing data source(s) in the draft: "
+                + ", ".join(_source_label(item) for item in missing)
+                + " — name each one in the prose (any alias shown is accepted)"
+            )
+    if code == "currency_not_surfaced":
+        missing = [str(item) for item in (issue.get("currencies") or []) if str(item or "").strip()]
+        if missing:
+            return (
+                "missing quote currency in the draft: "
+                + ", ".join(_currency_label(item) for item in missing)
+                + " — name each one in the prose"
+            )
+    return ""
+
+
 def _issue_line(issue: Mapping[str, Any]) -> str:
     code = issue.get("code") or "issue"
     value = issue.get("value")
@@ -1122,4 +1483,22 @@ def _issue_line(issue: Mapping[str, Any]) -> str:
     head = f"- {code}"
     if value:
         head += f" [{value}]"
-    return f"{head}: {reason}"
+    line = f"{head}: {reason}"
+    detail = _provenance_detail(issue)
+    if detail:
+        return f"{line} — {detail}"
+    message = _clean(issue.get("message") or "", 300)
+    if message and message.casefold() not in line.casefold():
+        line += f" — {message}"
+    return line
+
+
+def _feedback_lines(issues: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Whole-draft findings first so provenance never hides behind 12 figures."""
+    ordered = sorted(issues, key=lambda issue: 0 if issue.get("value") is None else 1)
+    shown = ordered[:_FEEDBACK_ISSUE_LIMIT]
+    lines = [_issue_line(issue) for issue in shown]
+    omitted = len(ordered) - len(shown)
+    if omitted > 0:
+        lines.append(f"- ... 另有 {omitted} 处未展开；请先修复上面列出的问题")
+    return lines
