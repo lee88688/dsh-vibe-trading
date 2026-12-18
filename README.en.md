@@ -159,8 +159,11 @@ a `Release-Gate: verified` footer.
 - **`off` is pre-turn only.** After a session's first turn, removing tools would invalidate tool calls
   already in history and the prompt cache. Create a new session instead.
 - **The gate can need 2–4 revisions.** Numeric answers usually converge in a few `report_figures` rounds;
-  after the revision budget is spent, the gate falls back to a disclosure panel instead of silently
-  accepting unverified numbers.
+  provenance only checks market sources the draft's declarations actually reference (unreferenced
+  cross-checks/probes are not traced), and cross-symbol or cross-currency derivations (e.g. A/H premium)
+  should be computed with `financial_rigor calc` and declared `observed` from that tool result or stated
+  qualitatively. After the revision budget is spent, the gate falls back to a disclosure panel instead of
+  silently accepting unverified numbers.
 - **Data sources are best-effort.** Some sources require credentials, rate-limit, or are unreachable
   from a given network. The agent should say “not retrieved” rather than fill gaps from memory.
 - **Third-party slash commands have limited UI.** DSH 0.3.0-rc.2 does not draw icons or localized

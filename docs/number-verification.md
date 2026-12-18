@@ -54,6 +54,30 @@
 
 所以"心算一个数字"必然过不了：要么没声明（`undeclared-figure`），要么公式对不上。
 
+### 2.1 DSH 适配层补强（D36，2026-12-18）
+
+上游 0.1.19 的 provenance 检查会按 draft 提到的每个 ticker，要求正文写出该 symbol **整个
+session 账本里所有已观测价格 source**；模型为核对数据额外显式切换一次 `source=`（或探测了
+`baostock` 等）后，即使最终回答只引用 `auto` 返回的腾讯/雅虎价格，也会被要求补写未被引用的
+`eastmoney`/`baostock`。这曾让一次真实回答在同一错误上消耗 87 次 `report_figures`。
+0.1.19 不能改上游包，DSH adapter 在 `grounding_adapter.py` 里做两项包装：
+
+- **provenance 收窄**：`_narrow_provenance_issues` 只保留当前声明真正引用到的价格证据来源/币种
+  （`observed` 按 ref 解析；`derived` 按公式操作数映射到已声明的 observed 值，再取其 ref；
+  `proposed` 按 ref；解析不到的 URL/回测产物别名忽略）。只做过交叉核对、没有被声明引用的
+  `eastmoney`/`baostock` 记录不再追溯；仍会在 `report_figures` 中检查被引用来源是否写出别名。
+  没有可解析引用时保持上游原行为（fail-closed）。
+- **可操作反馈**：issue 行保留上游 `message`，整段 provenance/币种问题排在 figure 问题之前；
+  数据源缺失直接列出 `tencent（腾讯）`、`eastmoney（东方财富/东财）` 等别名（从上游
+  `_SOURCE_ALIASES` 读取），最多展示 24 条且不再被前 12 条 figure 错误掩盖；连续两次完全相同的
+  拒绝返回 `repeat`/`retry_guard: same_rejection_repeated` 并提示停止复读。
+
+**跨标的/跨币种派生**仍受上游单 symbol 锚定限制：`55.66% | derived | ... |
+call-a, call-b` 这类 A/H 溢价或 H 股 × 汇率会返回 `no_symbol`/`operand_not_observed`。
+插件提示词与 hints 改为：用 `financial_rigor` `calc`（或 `quantlib_call`）计算，再把**工具实际
+返回的结果**按 `call-id::result` 声明为 `observed`（账本里它确实是工具值），或改成定性表述。
+不要宣称手算结果也是 `observed`；上游仍会拒绝手算与公式不一致。
+
 ## 3. 第三层：让"计算"有工具可用
 
 模型之所以"写代码算"，是因为提示词要求可求值公式 + 有现成计算工具：
