@@ -37,7 +37,7 @@ pnpm release:plan                         # 预览自动发版的下一个版本
 pnpm hooks:install                        # 安装 commit-msg 钩子（conventional commits + Release-Gate）
 pnpm check:docs                           # 文档相对链接可达
 pnpm check:private                        # 个人内容/本机绝对路径扫描（denylist）
-pnpm check:grounding                      # 58/58
+pnpm check:grounding                      # 63/63
 pnpm check:worker                         # 24/24（需外网；离线时可能少 1 项）
 pnpm capture:surface                      # 更新 scripts/validate/worker-surface.json
 pnpm capture:mcp                          # 从 scripts/env/mcp-tools.json 生成 tracked 的 MCP 快照
@@ -132,7 +132,8 @@ composer 状态芯片（窄屏 ≤560px 只留图标）、门禁 `turnTail` 面�
 **已知限制**（不是 bug）：热重载会注销活跃会话的工具（更新后需重新 `on` 或新建会话）；数字门禁对数值密集
 回答通常 2–4 轮修正（provenance 按上游要求追溯草稿提到 symbol 的全量 observed 价格来源/币种；
 `financial_rigor`/`quantlib_call` 输出不是 observed 证据，跨标的/跨币种汇总只展示 observed 分量或
-定性）；价格声明必须带数据源+币种；交易类工具不暴露；`driver/` 仅测试用、默认禁用。
+定性）；上游 `count` 参数仍可承载任意值，其他纯计算/回显工具（如 `options_pricing`）尚未被证据排除
+（D38 边界）；价格声明必须带数据源+币种；交易类工具不暴露；`driver/` 仅测试用、默认禁用。
 
 ## 6. 发版 / 升级 / 卸载
 

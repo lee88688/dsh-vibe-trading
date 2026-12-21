@@ -150,7 +150,9 @@ pnpm verify:all   # 再加 docs/private/tools/pin/surface/worker/grounding
   草稿提到的每个 symbol 在本会话中的全部 observed 行情来源和币种（包括交叉核对/探测来源）。
   任何算术都不能用 `financial_rigor calc`/`quantlib_call` 的返回值冒充 `observed`；计算值必须
   declared `derived` 且操作数为本会话 observed。A/H 溢价等跨标的或跨币种汇总无法按单 symbol 锚定，
-  应分项展示 observed 分量并定性比较。预算耗尽后降级为轮末披露面板，而不是静默接受未核实数字。
+  应分项展示 observed 分量并定性比较。当前适配器拦截的是 `financial_rigor`/`quantlib_call`；
+  上游 `count` 参数和其他纯计算/回显工具仍未纳入强制范围（见 D38）。预算耗尽后降级为轮末披露面板，
+  而不是静默接受未核实数字。
 - **数据源不是永远可用。** 部分数据源需要凭据、会限流，或从当前网络不可达。模型应明确说“未取到”，
   不能从记忆补数字。
 - **第三方斜杠命令显示面受限。** DSH 0.3.0-rc.2 不给非宿主命令画图标或本地化标题；`/vibe-trading`

@@ -1161,6 +1161,140 @@ def main() -> int:
             f"declare={inline_code_decl.get('issues')} suppressed={inline_code_decl.get('suppressed')}",
         )
 
+        # An actually undeclared figure is reported as ``figure_undeclared``
+        # (not numeric_claim_conflict). With another valid declaration present,
+        # backticks must not hide that distinct finding either.
+        inline_undeclared_session = "validate-inline-code-undeclared"
+        worker.call(
+            "grounding/create",
+            {"session_id": inline_undeclared_session, "user_message": "请分析 AAPL.US 的最新价。"},
+        )
+        _ingest_quote(
+            worker,
+            inline_undeclared_session,
+            "call-inline-code-quote",
+            "AAPL.US",
+            100.0,
+            "yahoo",
+            "USD",
+        )
+        inline_undeclared_draft = "AAPL.US 收盘价 100.00 美元（雅虎），另外是 `123.45` 美元。"
+        inline_undeclared = worker.call(
+            "grounding/declare",
+            {
+                "session_id": inline_undeclared_session,
+                "figures": [
+                    "100.00 | observed | AAPL.US 收盘价，雅虎，美元 | call-inline-code-quote",
+                ],
+                "draft": inline_undeclared_draft,
+            },
+        )
+        inline_undeclared_issues = inline_undeclared.get("issues") or []
+        check(
+            "inline-code undeclared figure is not suppressed by the code rule",
+            inline_undeclared.get("ok") is False
+            and any(
+                issue.get("code") == "figure_undeclared" and issue.get("value") == "123.45"
+                for issue in inline_undeclared_issues
+            )
+            and not any(
+                item.get("rule") == "code" and item.get("value") == "123.45"
+                for item in (inline_undeclared.get("suppressed") or [])
+            ),
+            f"declare={inline_undeclared_issues} suppressed={inline_undeclared.get('suppressed')}",
+        )
+        fenced_session = "validate-fenced-code-exempt"
+        worker.call(
+            "grounding/create",
+            {"session_id": fenced_session, "user_message": "请分析 AAPL.US 的最新价。"},
+        )
+        _ingest_quote(worker, fenced_session, "call-fenced-quote", "AAPL.US", 100.0, "yahoo", "USD")
+        fenced = worker.call(
+            "grounding/declare",
+            {
+                "session_id": fenced_session,
+                "figures": ["100.00 | observed | AAPL.US 收盘价，雅虎，美元 | call-fenced-quote"],
+                "draft": "AAPL.US 收盘价 100.00 美元（雅虎）。\n```text\n123.45\n```",
+            },
+        )
+        check(
+            "fenced code still exempts non-financial numbers",
+            fenced.get("ok") is True
+            and not any(
+                issue.get("value") == "123.45" for issue in (fenced.get("issues") or [])
+            ),
+            f"declare={fenced.get('issues')} suppressed={fenced.get('suppressed')}",
+        )
+
+        # A valid-month decimal is still a price, not a date. Only a dot-date
+        # with a day is unambiguous enough to exempt; hyphen/slash year-month
+        # forms remain dates.
+        month_like_results = []
+        for value in ("1999.12", "1500.10", "1000.05"):
+            result = worker.call(
+                "grounding/validate",
+                {"session_id": suppression_session, "content": f"600941.SH 目标价 {value} 元人民币。"},
+            )
+            month_like_results.append((value, result))
+        check(
+            "valid-month decimal prices are not suppressed as dates",
+            all(
+                result.get("valid") is False
+                and _issue_mentions(result, value)
+                and not any(
+                    item.get("rule") == "dates" and item.get("value") == value
+                    for item in (result.get("suppressed") or [])
+                )
+                for value, result in month_like_results
+            ),
+            "; ".join(
+                f"{value}: valid={result.get('valid')} issues={result.get('issues')} "
+                f"suppressed={result.get('suppressed')}"
+                for value, result in month_like_results
+            ),
+        )
+        real_dates = "报告日期 2025-12-31，另一个日期 2024.10.15，报告期 2025-12。"
+        real_date_rules = []
+        for token in ("2025-12-31", "2024.10.15", "2025-12"):
+            start = real_dates.index(token)
+            real_date_rules.append(
+                grounding_adapter._suppression_rule(
+                    real_dates,
+                    token,
+                    start,
+                    start + len(token),
+                    grounding_adapter.DEFAULT_IGNORE_RULES,
+                )
+            )
+        real_date_draft = "报告日期：2025-12-31，另一个日期 2024.10.15，报告期 2025-12。"
+        real_date_result = worker.call(
+            "grounding/validate", {"session_id": suppression_session, "content": real_date_draft}
+        )
+        check(
+            "real calendar dates remain exempt from numeric claims",
+            # Dotted year.month.day is also a version-shaped token; both rules
+            # are non-financial exemptions and neither hides a price.
+            all(rule in ("dates", "versions") for rule in real_date_rules)
+            and real_date_result.get("valid") is True,
+            f"rules={real_date_rules} valid={real_date_result.get('valid')} "
+            f"issues={real_date_result.get('issues')} suppressed={real_date_result.get('suppressed')}",
+        )
+        mixed_complaint = worker.call(
+            "grounding/validate",
+            {
+                "session_id": suppression_session,
+                "content": "600941.SH 目标价 1999.98 元人民币，1999.12 元人民币。报告日期 2025-12-31。",
+            },
+        )
+        mixed_correction = str(mixed_complaint.get("correction_prompt") or "")
+        check(
+            "correction prompt includes kept findings and omits suppressed dates",
+            "1999.98" in mixed_correction
+            and "1999.12" in mixed_correction
+            and "2025-12-31" not in mixed_correction,
+            f"correction={mixed_correction[:500]}",
+        )
+
         # financial_rigor is not only a calculator: its other commands also
         # echo caller-supplied numbers. Blocking only `calc` would leave this
         # path to observed price evidence open.
