@@ -179,8 +179,10 @@ a `Release-Gate: verified` footer.
   including sources from cross-checks and probes. Computed results are always `derived` with observed
   operands — never `observed` values manufactured from `financial_rigor calc` or `quantlib_call` outputs.
   Cross-symbol or cross-currency aggregates (e.g. A/H premium) cannot be anchored to one symbol; report
-  the observed components separately and state the comparison qualitatively. After the revision budget is
-  spent, the gate falls back to a disclosure panel instead of silently accepting unverified numbers.
+  the observed components separately and state the comparison qualitatively. The adapter enforces this
+  for `financial_rigor`/`quantlib_call`; upstream `count` parameters and other pure calculators or echo
+  tools are not yet covered (see D38). After the revision budget is spent, the gate falls back to a
+  disclosure panel instead of silently accepting unverified numbers.
 - **Data sources are best-effort.** Some sources require credentials, rate-limit, or are unreachable
   from a given network. The agent should say “not retrieved” rather than fill gaps from memory.
 - **The backtest chart is reachable only from the backtest card in chat.** There is no run list or

@@ -46,7 +46,9 @@ _FEEDBACK_ISSUE_LIMIT = 24
 # as financial_rigor.calc) also covers verify_valuation's price echo and
 # quantlib_call's arbitrary numeric inputs.
 _NON_EVIDENCE_TOOLS = frozenset({"financial_rigor", "quantlib_call"})
-_NUMERIC_CLAIM_CODES = frozenset({"numeric_claim_conflict", "numeric_claim_unavailable"})
+_NUMERIC_CLAIM_CODES = frozenset(
+    {"figure_undeclared", "numeric_claim_conflict", "numeric_claim_unavailable"}
+)
 
 DEFAULT_IGNORE_RULES: dict[str, Any] = {
     "urls": True,
@@ -70,8 +72,14 @@ _TIME_RE = re.compile(r"^\d{1,2}:\d{2}(?::\d{2})?$")
 _UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 _HEX_RE = re.compile(r"^[0-9a-fA-F]{8,}$")
 _VERSION_TOKEN_RE = re.compile(r"v?\d+(?:\.\d+){2,}(?:[-+][0-9A-Za-z.-]+)?")
+# Dot-separated dates need a day: "2024.10" is also a valid four-digit decimal
+# price, and suppressing it as a date hides a numeric-claim failure. Hyphen/slash
+# year-month forms stay recognised.
 _DATE_TOKEN_RE = re.compile(
-    r"(?<!\d)\d{4}[-/.](?:0?[1-9]|1[0-2])(?:[-/.](?:0?[1-9]|[12]\d|3[01]))?(?!\d)"
+    r"(?<!\d)\d{4}(?:"
+    r"[-/](?:0?[1-9]|1[0-2])(?:[-/](?:0?[1-9]|[12]\d|3[01]))?"
+    r"|\.(?:0?[1-9]|1[0-2])\.(?:0?[1-9]|[12]\d|3[01])"
+    r")(?!\d)"
 )
 _SECTION_TOKEN_RE = re.compile(r"(?:第|§)\s*\d+(?:\.\d+)*(?:\s*[条章节])?")
 

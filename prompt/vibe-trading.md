@@ -253,7 +253,7 @@ For a follow-up on a backtest already run: the result echoes the `run_dir` (usua
   as `ref`: `data.tail_risk.var_95`. A `quantlib_call` value is a calculation
   result, not observed evidence; do not cite it as a validated figure.
   When more than one call returned the same field, name the exact call as
-  `call_id::field` (for example `<call_id>::historical_var`), where `<call_id>`
+  `call_id::field` (for example `<call_id>::close` for a market quote), where `<call_id>`
   is the tool_call_id of that tool result copied verbatim; never invent a short
   alias. A tool name is not a call id.
   Each element of a list is its own field: address it by index,
