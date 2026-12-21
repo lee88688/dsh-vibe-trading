@@ -77,20 +77,24 @@ symbol 锚定拒绝，引导模型用 `financial_rigor calc`/`quantlib_call` 计
   操作数。任何算术结果（无论心算还是工具算）都声明 `derived`，全部数据操作数须为本会话
   observed；跨标的/跨币种汇总仍受单 symbol 锚定限制，只能分别展示 observed 分量并定性比较，
   不再提供 calc→observed 逃逸。其他纯计算/回显工具的 allowlist 审计列为后续事项。
-- **既有 suppression 通道补齐（D37，D38 收紧）**：点号日期只在含日时按 `YYYY.MM.DD` 豁免
+- **既有 suppression 通道补齐（D37，D38/D39 收紧）**：点号日期只在含日时按 `YYYY.MM.DD` 豁免
   （该形态也可能先命中 versions 规则）；`YYYY-MM`/`YYYY/MM` 仍按 dates 处理，但点号
   `YYYY.MM` 不再当日期。`1999.98`、`1296.29` 以及合法月份小数 `1999.12`、`1500.10`、
   `1000.05` 都不会被日期规则吞掉。`code` 规则不再豁免 inline code 中的
-  `figure_undeclared`、`numeric_claim_conflict`、`numeric_claim_unavailable` 数值类 issue；
-  fenced code 仍豁免。真正的日期、版本、URL 等仍按各自规则忽略。
+  `figure_undeclared`、`numeric_claim_conflict`、`numeric_claim_unavailable`、
+  `unsourced_symbol_figures` 数值类 issue；fenced code 仍豁免。D39 特别覆盖了整行 inline code
+  的 symbol 归属问题（issue span 为整行时不再被 code 规则遮蔽）。真正的日期、版本、URL 等仍按
+  各自规则忽略。
 - **边界（D38 明确）**：上游 `count` 角色仍可承载任意选定参数，因此把跨标的百分比等结果标成
   `count` 仍可能通过验证；这不是本轮修复的通道。`financial_rigor`/`quantlib_call` 整个工具被排除
   后，其原本可能合法的风控/期权等计算结果也不能再作为 `observed` 证据（有意的 fail-closed 取舍）；
   `options_pricing` 等其他纯计算/回显工具尚未审计，仍可能按上游通用数字采集进入账本；
   跨标的 `derived` 仍不支持。
-- 验证：main `check_grounding.py` 63/63（D38 新增 inline 未声明 figure、合法月份小数、真实日期
-  正向豁免、fenced code 正向、过滤后 correction prompt）；feature 分支 83/83（另含回测 ref 回归）；
-  Node 测试 main 保持 236、feature 分支保持 440。D36①③ 已被 D37 取代。
+- 验证：main `check_grounding.py` 64/64（D38 新增 inline 未声明 figure、合法月份小数、真实日期
+  正向豁免、fenced code 正向、过滤后 correction prompt；D39 新增整行 symbol 归属回归，并让
+  fenced 测试直接走 `_filter_issues`、correction prompt 测试包含实际被过滤的 version/URL 数字）；
+  feature 分支 84/84（另含回测 ref 回归）；Node 测试 main 保持 236、feature 分支保持 440。
+  D36①③ 已被 D37 取代。
 
 ## 3. 第三层：让"计算"有工具可用
 

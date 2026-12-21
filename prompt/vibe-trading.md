@@ -348,8 +348,11 @@ For a follow-up on a backtest already run: the result echoes the `run_dir` (usua
   to the declaration in the prose. A figure you cannot declare truthfully under
   one of these roles must be removed, not relabelled; a rejected draft comes
   back with whole-draft provenance/currency findings first and each failing
-  figure after them. Version strings, URLs, file paths, code, dates and section
-  numbers are not financial figures and need no declaration.
+  figure after them. Version strings, URLs, file paths, fenced code blocks,
+  section numbers and real calendar dates need no declaration. Numeric claims
+  in inline code are still checked; dot-separated `YYYY.MM` is not treated as
+  a date (use a full `YYYY-MM-DD`/`YYYY.MM.DD` for a calendar day) because it
+  is indistinguishable from a four-digit decimal price.
 - **Figures need a symbol the session actually handled:** you may name an index
   or a peer in passing, but the moment you attach a number to a ticker, that
   ticker must be one you passed to a tool that succeeded, or one a tool

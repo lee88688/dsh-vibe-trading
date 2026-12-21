@@ -1792,27 +1792,81 @@ def main() -> int:
             ),
             f"declare={inline_undeclared_issues} suppressed={inline_undeclared.get('suppressed')}",
         )
+        # Symbol attribution is another numeric finding whose issue span can be
+        # the whole line. Wrapping that whole line in backticks must not hide it.
+        symbol_attr_session = "validate-inline-code-symbol-attr"
+        worker.call(
+            "grounding/create",
+            {"session_id": symbol_attr_session, "user_message": "请分析 AAPL.US 的最新价。"},
+        )
+        _ingest_quote(
+            worker,
+            symbol_attr_session,
+            "call-symbol-attr-quote",
+            "AAPL.US",
+            100.0,
+            "yahoo",
+            "USD",
+            open_=101.0,
+        )
+        symbol_attr = worker.call(
+            "grounding/declare",
+            {
+                "session_id": symbol_attr_session,
+                "figures": [
+                    "100.00 | observed | AAPL.US 收盘 | call-symbol-attr-quote",
+                    "1% | derived | (101 - 100) / 100 | call-symbol-attr-quote",
+                ],
+                "draft": "AAPL.US 收盘 100.00 美元（雅虎）。\n`XYZ.US 1%`",
+            },
+        )
+        symbol_attr_issues = symbol_attr.get("issues") or []
+        check(
+            "inline-code whole-line symbol attribution is not suppressed by the code rule",
+            symbol_attr.get("ok") is False
+            and any(issue.get("code") == "unsourced_symbol_figures" for issue in symbol_attr_issues)
+            and not any(
+                item.get("rule") == "code"
+                for item in (symbol_attr.get("suppressed") or [])
+            ),
+            f"declare={symbol_attr_issues} suppressed={symbol_attr.get('suppressed')}",
+        )
         fenced_session = "validate-fenced-code-exempt"
         worker.call(
             "grounding/create",
             {"session_id": fenced_session, "user_message": "请分析 AAPL.US 的最新价。"},
         )
         _ingest_quote(worker, fenced_session, "call-fenced-quote", "AAPL.US", 100.0, "yahoo", "USD")
+        fenced_draft = "AAPL.US 收盘价 100.00 美元（雅虎）。\n```text\n123.45\n```"
         fenced = worker.call(
             "grounding/declare",
             {
                 "session_id": fenced_session,
                 "figures": ["100.00 | observed | AAPL.US 收盘价，雅虎，美元 | call-fenced-quote"],
-                "draft": "AAPL.US 收盘价 100.00 美元（雅虎）。\n```text\n123.45\n```",
+                "draft": fenced_draft,
             },
+        )
+        fenced_start = fenced_draft.index("123.45")
+        fenced_kept, fenced_suppressed = grounding_adapter._filter_issues(
+            [
+                {
+                    "code": "figure_undeclared",
+                    "value": "123.45",
+                    "span": [fenced_start, fenced_start + len("123.45")],
+                }
+            ],
+            fenced_draft,
+            grounding_adapter.DEFAULT_IGNORE_RULES,
         )
         check(
             "fenced code still exempts non-financial numbers",
             fenced.get("ok") is True
             and not any(
                 issue.get("value") == "123.45" for issue in (fenced.get("issues") or [])
-            ),
-            f"declare={fenced.get('issues')} suppressed={fenced.get('suppressed')}",
+            )
+            and not fenced_kept
+            and any(item.get("rule") == "code" for item in fenced_suppressed),
+            f"declare={fenced.get('issues')} direct_kept={fenced_kept} direct_suppressed={fenced_suppressed}",
         )
 
         # A valid-month decimal is still a price, not a date. Only a dot-date
@@ -1872,15 +1926,17 @@ def main() -> int:
             "grounding/validate",
             {
                 "session_id": suppression_session,
-                "content": "600941.SH 目标价 1999.98 元人民币，1999.12 元人民币。报告日期 2025-12-31。",
+                "content": "600941.SH 目标价 1999.98 元人民币，1999.12 元人民币。报告日期 2025-12-31。版本 v1.2.3，详见 https://example.com/reports/123.45。",
             },
         )
         mixed_correction = str(mixed_complaint.get("correction_prompt") or "")
         check(
-            "correction prompt includes kept findings and omits suppressed dates",
+            "correction prompt includes kept findings and omits suppressed dates/versions/URLs",
             "1999.98" in mixed_correction
             and "1999.12" in mixed_correction
-            and "2025-12-31" not in mixed_correction,
+            and "2025-12-31" not in mixed_correction
+            and "1.2.3" not in mixed_correction
+            and "123.45" not in mixed_correction,
             f"correction={mixed_correction[:500]}",
         )
 

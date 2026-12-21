@@ -47,7 +47,12 @@ _FEEDBACK_ISSUE_LIMIT = 24
 # quantlib_call's arbitrary numeric inputs.
 _NON_EVIDENCE_TOOLS = frozenset({"financial_rigor", "quantlib_call"})
 _NUMERIC_CLAIM_CODES = frozenset(
-    {"figure_undeclared", "numeric_claim_conflict", "numeric_claim_unavailable"}
+    {
+        "figure_undeclared",
+        "numeric_claim_conflict",
+        "numeric_claim_unavailable",
+        "unsourced_symbol_figures",
+    }
 )
 
 DEFAULT_IGNORE_RULES: dict[str, Any] = {

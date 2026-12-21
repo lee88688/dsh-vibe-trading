@@ -43,7 +43,7 @@ pnpm release:plan                         # 预览自动发版的下一个版本
 pnpm hooks:install                        # 安装 commit-msg 钩子（conventional commits + Release-Gate）
 pnpm check:docs                           # 文档相对链接可达
 pnpm check:private                        # 个人内容/本机绝对路径扫描（denylist）
-pnpm check:grounding                      # 83/83
+pnpm check:grounding                      # 84/84
 pnpm check:worker                         # 26/26（需外网；离线时可能少 1 项）
 pnpm capture:surface                      # 更新 scripts/validate/worker-surface.json
 pnpm capture:mcp                          # 从 scripts/env/mcp-tools.json 生成 tracked 的 MCP 快照
