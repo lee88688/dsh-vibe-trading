@@ -297,8 +297,9 @@ adapter 按上游 provenance 规则要求写出草稿提到 symbol 的全部 obs
 问题前。`financial_rigor`/`quantlib_call` 的纯计算结果不写入证据账本，只作草稿算术；任何计算值必须
 declared `derived` 且操作数为 observed，跨标的/跨币种只能分项展示 observed 分量并定性（D37）。
 D38 补全 suppression：inline code 的 `figure_undeclared`/数值 claim 仍会校验（fenced code 保留豁免），
-点号日期必须有日才按日期豁免（`YYYY.MM` 不再吞掉小数价格）。上游 `count` 角色及其他纯计算工具尚未纳入
-强制范围。
+点号日期必须有日才按日期豁免（`YYYY.MM` 不再吞掉小数价格）。D39 进一步覆盖整行 inline code 的
+`unsourced_symbol_figures`，并加强 fenced/correction 测试。上游 `count` 角色及其他纯计算工具尚未
+纳入强制范围。
 
 ## 8. 技能
 - **目录**：激活时由 `skills/list` 生成静态提示词段落（按类别分组；`skills.mode: "short"` 默认每条首句 ≤100 字符，≈1.8k tok；`full` 5k；`none` 不注入）。
