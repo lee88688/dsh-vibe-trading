@@ -3,7 +3,9 @@
 # Inserts ONE host plugin row. The plugin creates a real root agent/session in
 # the running desktop profile, runs `/vibe-trading on` against it, and sends a
 # prompt so both the user (in the GUI) and the auditing tooling can observe the
-# same session. It is disabled by default; enable it only while testing.
+# same session. It is enabled by default; keep it enabled during testing and
+# normally after testing. Disabling/unloading it disposes live test handles,
+# which can make their sessions disappear from the sidebar until reopened.
 - insert:
     - id: dsh-vt-test-driver
       name: 'dsh-vt-test-driver'

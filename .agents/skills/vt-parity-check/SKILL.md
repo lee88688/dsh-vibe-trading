@@ -47,9 +47,14 @@ whenToUse: 当用户说“核对插件和 VT 是否一致 / 有没有漂移 / �
 | 轴 | 脚本自动检查 | 需要人工判断（checks.md 对应节） |
 |---|---|---|
 | 工具面 | 四张名单差分（registry/MCP/worker/advertised）、hidden、契约抽查、virtual 漂移、超时白名单、脱敏、落盘读回、文件根 | 新工具是否该进组、hidden 是否有意、新默认值是否会改变行为 |
-| 技能面 | 89 技能名单/描述/正文 diff、加载协议、目录截断与分类顺序、references 指引 | 新技能是否需要新工具/脚本、被截断的是否影响选择 |
+| 技能面 | 89 上游技能 + 插件自带 `vibe-trading-chart`（worker 共 90）的名单/描述/正文 diff、加载协议、目录截断与分类顺序、references 指引 | 新技能是否需要新工具/脚本、被截断的是否影响选择 |
 | 提示词面 | 六原则/关键 guideline 逐字节、内部矛盾（shell/纠正提示/日期）、组名与路由语法、bridge 覆盖 | 新改写段落是否误导、动态计数是否漂移 |
 | 行为面 | 门禁释放路径、证据摄取点、identity seed、修订预算、错误信封、turn budget、压缩与安全扫描 | 同一回答在两边是否会给用户不同东西（重点） |
+
+> 技能归属：上游 `vibe-trading-ai` 0.1.19 安装包带 89 份技能；插件在仓库 `skills/` 下自带
+> `vibe-trading-chart`（D33），worker 启动时把它注入 VT `SkillsLoader`，所以 `skills/list` 报告 90 份。
+> `scan.py` 把 `skills/` 下的插件技能当作**预期额外项**：不参与 SKILL01 的「多出技能」告警，但若插件
+> 技能没有出现在 worker 列表里仍会报 P1。扫描输出里的 `skillCount` 是 worker 总数（当前 90）。
 
 ## 输出格式（强制）
 
@@ -99,7 +104,9 @@ whenToUse: 当用户说“核对插件和 VT 是否一致 / 有没有漂移 / �
 
 ## 基线维护
 
-- 首次使用先读 [`references/baseline-2026-11.md`](references/baseline-2026-11.md)（记录 0.2.4 / VT 0.1.19 的数字与已知缺口）。
+- 首次使用先读 [`references/baseline-2026-11.md`](references/baseline-2026-11.md)（0.2.7 / VT 0.1.19 的历史基线：当时
+  技能数 89，D33 之前还没有插件自带技能；现在 worker 报告 90 = 89 上游 + `vibe-trading-chart`，
+  `scan.py` 不会把这份插件技能算成漂移）。
 - 每次扫描后：若版本、四张名单数量、技能数或已知缺口状态变化，**只更新基线 md/json 里的对应行**（一行改动），不要生成报告。
 - 已知缺口修复后，从基线“已知缺口”表删除该行，并在对话里注明“已修复”。
 

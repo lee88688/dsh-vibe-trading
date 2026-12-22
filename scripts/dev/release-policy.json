@@ -13,8 +13,15 @@
     "style": null
   },
   "unknownType": "patch",
-  "riskyPaths": ["prompt/**", "worker/**", "toolsets.json", "client.js"],
-  "riskyPackageFields": ["engines.dsh"],
+  "riskyPaths": [
+    "prompt/**",
+    "worker/**",
+    "toolsets.json",
+    "client/**"
+  ],
+  "riskyPackageFields": [
+    "engines.dsh"
+  ],
   "gateFooter": "Release-Gate",
   "skipMarker": "[skip release]",
   "releaseAsFooter": "Release-As"

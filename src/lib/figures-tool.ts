@@ -41,6 +41,7 @@ export function createFiguresTool(grounding: any) {
       'financial_rigor calc and quantlib_call outputs are scratchpad values, not observed evidence. ' +
       'For cross-symbol or cross-currency math, show the observed components separately or state the comparison qualitatively. ' +
       'Calling again with an empty figures list re-checks a draft against the declarations already recorded. ' +
+      'Backtest metrics may use the run directory or the backtest result [tool_call_id] call id as ref. ' +
       'Never print a figures code block in the answer itself.',
     parameters: FIGURES_PARAMETERS,
     output: TEXT_OUTPUT,

@@ -9,7 +9,13 @@
 - **Node / TypeScript**：Node `^24.22.3 || >=26.13.1`（与 DSH 0.3.0 的 `engines.node` 一致；CI 用 24.22.3）+ pnpm 12；
   `pnpm install` 会通过 `prepare` 构建 `dist/`
   （`dist/` 仍 git-ignored），之后 `pnpm typecheck` / `pnpm build` 可重复执行
-  （TypeScript 7.0.2，`strict` + `noImplicitAny`）。
+  （TypeScript 7.0.2；宿主半 `tsconfig.json` 开 `strict` + `noImplicitAny`，客户端半 `tsconfig.client.json`
+  开 `strict` 但 `noImplicitAny: false`——React/宿主边界大量使用 `any`）。
+- **客户端半（浏览器的 `client/` 源码）**：`pnpm build` 会同时跑 `build:client`（esbuild，产物
+  `dist/client.js` + `.map`）——`pnpm typecheck` 也包含 `tsconfig.client.json`。开发时用
+  `pnpm watch:client`：DSH 每 ~500ms stat-poll **入口 bundle**并热替换，不需要 `pnpm run dev:web`，
+  也不会重启 Python worker。注意 HMR 只 watch 入口文件：v1 不拆 chunk；重命名/新增入口以外的文件不影响。
+  根目录不再有手写 `client.js`；产物路径由 `package.json` 的 `exports["./client"]` 决定。
 - **Python（uv 项目）**：仓库根有 `pyproject.toml`、`uv.lock`、`.python-version`；`uv sync` 生成 `.venv/`
   （git-ignored）。dev 依赖 `vibe-trading-ai==0.1.19`（与运行时一致）+ `zstandard`；仓库不是 Python 包
   （`package = false`）。
@@ -29,7 +35,7 @@
 ```bash
 pnpm typecheck
 pnpm build
-node tests/run-all.mjs                    # 236/236
+node tests/run-all.mjs                    # 440/440
 pnpm check:tests                          # 文档里的测试数与 tests/run-all.mjs 一致（会重跑测试）
 node scripts/validate/check_manifest.mjs  # all pass
 node scripts/validate/check_pin.mjs       # PINNED_VERSION 与 _vendor tag/pyproject/uv.lock/venv 一致
@@ -37,18 +43,23 @@ pnpm release:plan                         # 预览自动发版的下一个版本
 pnpm hooks:install                        # 安装 commit-msg 钩子（conventional commits + Release-Gate）
 pnpm check:docs                           # 文档相对链接可达
 pnpm check:private                        # 个人内容/本机绝对路径扫描（denylist）
-pnpm check:grounding                      # 64/64
-pnpm check:worker                         # 24/24（需外网；离线时可能少 1 项）
+pnpm check:grounding                      # 84/84
+pnpm check:worker                         # 26/26（需外网；离线时可能少 1 项）
 pnpm capture:surface                      # 更新 scripts/validate/worker-surface.json
 pnpm capture:mcp                          # 从 scripts/env/mcp-tools.json 生成 tracked 的 MCP 快照
 pnpm docs:tools                           # 重新生成 docs/tool-surface.md（工具面对照表）
 pnpm check:tools                          # 校验对照表未过期（toolsets.json 改了没重生成会 FAIL）
+npm pack --dry-run                        # 打包内容检查（CI 在 Linux 上跑）
 node scripts/dev/command-smoke.mjs        # 命令冒烟（不写 profile）
 ```
 
 `pnpm verify` = typecheck + build + tests + test-count 校验 + manifest；`pnpm verify:all` 再加 docs/private/tools/pin/worker/grounding/surface。
+`pnpm verify:ci` = `verify` + docs/private/tools/pin（Node 部分，不需要 `uv` 或外网），由 `publish.yml` 在 tag ref 上执行；
+CI 则把同样的 Node 检查分步跑，并额外跑 `release-plan` 冒烟、PR 提交信息检查与 `npm pack --dry-run`。
 `pnpm check:*` 通过 `scripts/validate/py.mjs` 选 Python；指定解释器：
-`VIBE_TRADING_PYTHON=/path/to/python pnpm check:grounding`。
+`VIBE_TRADING_PYTHON=/path/to/python pnpm check:grounding`。Python 检查里只有 `check:worker` 需要外网
+（数据源调用与告警检查）；`check:grounding` 与 `check:surface` 离线即可，只需要一个装有 `vibe-trading-ai`
+的 Python 环境（`.venv/` 由 `uv sync --frozen` 生成，或已安装的运行时 venv）。
 
 **新 clone / CI 的边界**：`scripts/env/*.json`（除 `bundles.json`）和 `scripts/validate/worker-check.json`
 是 git-ignored 的采集物；`check_manifest.mjs`、`gen_tool_surface_doc.mjs` 只依赖 tracked 的
@@ -95,14 +106,54 @@ node scripts/dev/command-smoke.mjs        # 命令冒烟（不写 profile）
 GUI 目视项（无法自动断言）：`/vibe-trading` 命令出现在 `/` 菜单、Plugin Manager 卡片、工具调用展示、
 composer 状态芯片（窄屏 ≤560px 只留图标）、门禁 `turnTail` 面板布局。
 
+**回测图表（v1）真机验收**（插件 reload 后、无活跃 turn；Web GUI 已登录）：
+
+1. **turnTail 回测卡片**：打开一个历史回测会话，assistant 回答下方出现卡片；没有 backtest 调用的轮次不渲染。
+   - 单 run：卡片头为 `回测结果 · <run key>`（显示全 key；悬停 title 为 `run · title`，codes 在 title 里）；
+     第二行显示 `收益 X.XX% · 回撤 X.XX% · Sharpe X.XX`（缺失值显示 `—`）；仅 status 非 `ok` 时才显示
+     状态徽标（运行中/失败/完成）；右侧动作为 `查看图表`，点击整行打开图表。
+   - 多 run：卡片头为 `回测结果（N）`，任一 run 非 ok 时附 `部分未完成`；默认展开显示前 4 行，底部
+     `全部 N 个` 展开全部、`收起` 回到 4 行；点击头部整体收起/展开（收起时行与 `全部 N 个` 真正隐藏）；
+     行内同样有 metrics、非 ok 状态与 `查看图表`。
+   - 打开失败：宿主无 `sidebarRight` → `当前宿主未提供右侧栏，无法打开图表`；`openResource` 抛错 →
+     `打开图表失败：<原因>`；成功打开后清空该提示。
+2. 点「查看图表」→ 官方右栏出现 `回测 · <run key 末两段>` tab（≤2 段时即全 key；完整 key 在 title 提示里）；
+   页头标题取 `run.title`（codes 以 ` · ` 连接，缺失时回退 run key 末段）、副标题 `start → end · interval · source`，
+   徽章显示「产物完整/部分产物」、非 success 状态、默认参考线；loading 为 `role=status`。指标卡、K 线
+   （含买卖 marker）、副图、权重/净值/回撤 pane 都有 canvas，浏览器 console 无报错。
+3. 页面控制台执行
+   `fetch('api/vibe-trading.backtest?run=<key>').then(r => r.json())`：HTTP 200、`ok:true`、
+   `symbols[].bars` / `trades` / `equity.dates` 非空、`spec.indicators` 带 evidence；日线 run 的
+   `bars[].time` 与 `equity.dates` 是 `YYYY-MM-DD` 字符串，日内 run 是 UTC epoch 秒（number）。
+4. 切换「副图 / 区间 / 叠加」不报错；副图下拉按指标 id 选择（同 kind 多指标分别列出，标签含生效参数；
+   无声明时保留成交量/动量/波动率/RSI/MACD/KDJ/ATR fallback）；区间/聚焦变化不重建整张图；图表构建失败
+   显示错误条（`role=alert`）且可「重试」；读取超时（约 20s）→ `timeout` 错误 + 重试，非 JSON/形状不对的
+   响应 → `bad-response`；刷新页面后 tab 仍在，按 run key 重新取数。
+5. 诊断视图：回撤区间表显示 #/深度/高点/谷底/恢复/两段天数，行可键盘操作（Tab + Enter/Space）；点击一行后
+   图表缩放到该区间、价格/净值/回撤 pane 出现半透明竖带，选中行高亮；`重置缩放` 在 details 内、summary
+   之后（仅聚焦时显示）；调仓记录显示最近 20 次买卖与主要变动；「指标来源」表和叠加标签能区分
+   「源码推断/策略声明/默认参考」，命名指标带“参考/参数为库默认”；交易明细标题显示
+   `交易明细（最近 60 / 共 N）`，`returnPct` 缺失显示 `—`。
+6. 声明视图：给一个 run 写 `chart_spec.json`（`indicators` + `annotations` + `series` 各一条），刷新图表后
+   `spec.mode=declared`、`spec.declaredIn=chart_spec.json`，价格 pane 出现水平/垂直/趋势线、矩形或点标记，
+   `series` 增加独立副图；「指标来源」表显示输入（close/returns/z(20)）和“策略声明”。删掉/改坏一个标注
+   （或让时间不在 bar 上 / 价格超出 low/high ±1% 跨度）只跳过该条并出现 quality note，不应让整张图空白；
+   超过 8 指标 / 40 标注 / 3 series 时截断并出现 warning；空 `indicators` 数组表示“明确不画”。
+7. 回测后同轮提醒：策略含指标但 run 没有 `chart_spec.json` 时，`backtest` 工具结果末尾应出现
+   `[chart] …` 提示（在 `[tool_call_id]` 之前）；已有合法 sidecar 时不出现。
+8. 解析失败要可见：`run` 不存在 → 404 + `run-not-found`；`run` 参数缺失/不合法 → 400 + `invalid-run`；
+   `run_card.json` 缺失/非法 → `run-card-missing`/`run-card-invalid`；产物缺失/非法 → 200 + `ok:false` 的
+   `equity-missing`/`equity-invalid`/`ohlcv-missing`/`ohlcv-invalid` 等，tab 用 `role=alert` 直接显示原因
+   而不是空白，`重试` 按钮可重新拉取；未预期异常 → 500 + `internal`。
+
 ## 4. 真实会话测试
 
-1. 启用测试驱动插件：`plugin_manager set_bundle dsh-vt-test-driver enabled=true`（测完**必须禁用**）。
+1. 启用测试驱动插件：`plugin_manager set_bundle dsh-vt-test-driver enabled=true`。测试结束后通常保持启用，**不要立即禁用**——插件卸载会 dispose driver 持有的 live handle，可能使测试会话从侧边栏消失，也不利于继续修改和验收；只有明确需要临时收起工具面时才手动禁用（之后再次测试需重新启用并 resume/新建会话）。
 2. 用 `vt_test_session`：
    - `action=start`（cwd=仓库、preset=standard、activate=true、wait=false）→ sessionId；
    - 多轮用 `action=send`；斜杠命令用 `action=command`（`send` 只发普通文本、不执行命令）；
    - `action=resume` 验证已存会话可打开；`action=fork` 复刻 GUI fork（回归 fork 自动恢复）；
-   - 结束 `action=dispose`。
+   - 需要清理测试会话时用 `action=dispose`（注意：dispose 会从 store 移除该会话）。
 3. 等会话跑完：`python scripts/dev/session-state.py <session log>...`（不要用子串搜 `turn/end`，日志引用该词会误判）。
 4. 审计：`session-review.py`（逐条事件）、`audit-parity.py`（工具/错误/声明/suppressed/pwsh 统计）、
    `session-assistant-text.py`（各轮 assistant 文本）。
@@ -142,7 +193,7 @@ composer 状态芯片（窄屏 ≤560px 只留图标）、门禁 `turnTail` 面�
 - 插件版本：**由发布流水线写回 `package.json` 的 `version`**，不要手改。README/AGENTS/docs 不写死版本
   （安装命令用 `@latest` 或 `@<version>` 示例）；`pnpm build` 后再 reload（无活跃 turn 时）。
 - **DSH 宿主兼容**：`package.json` 的 `engines.dsh`（当前 `>=0.3.0-rc.2`）由 DSH app-boot 在 profile 加载时判定
-  （`semver.satisfies(..., { includePrerelease: true })`，单一下限即可，D24 语义；当前下限见 D29）；不满足时该 bundle 被
+  （`semver.satisfies(..., { includePrerelease: true })`，单一下限即可，D24 语义；当前下限见 D35）；不满足时该 bundle 被
   跳过（`skippedBundles`）。升级 DSH 后先按 §4 做真实会话 smoke，然后把下限抬到新的优化基线（抬高 = 旧 profile 里
   该 bundle 被跳过，Desktop 等旧宿主需先升级）；`check_manifest.mjs` 会校验字段形态。
 - reload/升级会 dispose 活跃会话工具；0.2.7 起带 `/vibe-trading on` 历史的会话自动恢复，进行中的 turn 仍可能被打断。
@@ -150,13 +201,13 @@ composer 状态芯片（窄屏 ≤560px 只留图标）、门禁 `turnTail` 面�
 
 **自动发版（2026-11-25 起）**：
 
-1. push main。CI 在 Linux/Windows 上跑 typecheck、build、236 个测试、manifest、docs/private/tools/pin、
-   `release-plan` CLI 冒烟；PR 还会严格检查提交信息。
+1. push main。CI 在 Linux/Windows 上跑 typecheck、build、440 个测试、manifest、docs/private/tools/pin、
+   `release-plan` CLI 冒烟，并在 Linux 上跑 `npm pack --dry-run`（打包内容检查）；PR 还会严格检查提交信息。
 2. CI 成功后 `.github/workflows/release.yml` 接手（`workflow_run`，需要仓库变量 `AUTO_RELEASE=true`）：
    - `scripts/dev/release-plan.mjs` 按 `vX.Y.Z..HEAD` 的 conventional commits 算版本：`feat`→minor、
      `fix`/`perf`/`revert`→patch、破坏性→1.0 前 minor、`docs`/`chore`/`ci`/`test`/`style`/`build`/`refactor`
      不发版、未知/非规范→patch（告警）、`Release-As: x.y.z` 强制版本。
-   - 风险面（`prompt/**`、`worker/**`、`toolsets.json`、`client.js`、`engines.dsh`）要求 tag 范围内有
+   - 风险面（`prompt/**`、`worker/**`、`toolsets.json`、`client/**`、`engines.dsh`）要求 tag 范围内有
      `Release-Gate: verified` footer；缺失时 workflow 失败、不打 tag（补 footer 提交，或人工验证后
      `workflow_dispatch` 带 `force=true`）。
    - 写回 `package.json` → 提交 `chore(release): vX.Y.Z` → annotated tag → 推 main + tag。
@@ -208,8 +259,10 @@ classic token 已移除。需要 token 时：
 7. 配置好 Trusted Publishing 后**撤销该 token、删除 `NPM_TOKEN` secret**。npm 计划从 **2027-01** 起移除
    bypass-2FA token 的直接发布能力，长期方案应是 Trusted Publishing。
 
-**CI**：`.github/workflows/ci.yml` 在 Linux/Windows 上跑 typecheck、build、236 个测试、manifest、docs/private/
-tools/pin、`release-plan` CLI 冒烟；PR 另外严格检查提交信息（`check-commit.mjs range --strict`）。不跑需要
-`uv sync` 或外网的 Python 检查；CI 的 `check_pin` 对缺失的 `_vendor`/运行时 venv 只报 WARN。
+**CI**：`.github/workflows/ci.yml` 在 Linux/Windows 上跑 typecheck、build、440 个测试、manifest、docs/private/
+tools/pin、`release-plan` CLI 冒烟，并在 Linux 上跑 `npm pack --dry-run`；PR 另外严格检查提交信息
+（`check-commit.mjs range --strict`）。不跑 Python 检查（`check:worker` 需要外网与已安装运行环境，
+`check:grounding`/`check:surface` 需要 `uv sync` 或运行时 venv）；CI 的 `check_pin` 对缺失的
+`_vendor`/运行时 venv 只报 WARN。
 [`.github/workflows/publish.yml`](../.github/workflows/publish.yml) 在 `v*` tag（以及 tag ref 的 `workflow_dispatch`）
 上用 OIDC 发布，并生成 GitHub Release；[`release.yml`](../.github/workflows/release.yml) 负责 CI 绿后的版本推导与打 tag。

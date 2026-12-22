@@ -9,7 +9,8 @@
 
 一个 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）插件：把
 [Vibe-Trading](https://github.com/HKUDS/Vibe-Trading) 的金融研究工具、技能和数字纪律放进 DSH 会话。
-**DSH 跑 agent loop**，Vibe-Trading 继续提供工具注册表、89 份专业技能和金融领域输出规则。
+**DSH 跑 agent loop**，Vibe-Trading 继续提供工具注册表、89 份上游专业技能 + 插件自带的
+`vibe-trading-chart`（共 90 份）和金融领域输出规则。
 
 npm 包：[`@monsterlee/dsh-vibe-trading`](https://www.npmjs.com/package/@monsterlee/dsh-vibe-trading)；源码在本仓库。
 
@@ -23,7 +24,7 @@ npm 包：[`@monsterlee/dsh-vibe-trading`](https://www.npmjs.com/package/@monste
 
 - **常驻 Python worker，不用 MCP server。** worker 通过 newline JSON-RPC 直接调用 Vibe-Trading 的
   `build_registry()`；启动约 3.7–4.0 秒，`tools/list` 约 0.11 秒，全程不 import `mcp_server`。
-- **127 个工具、89 份技能。** 会话激活时注册 6 个常驻工具 + 4 个网关工具；其余 83 个 worker 工具
+- **127 个工具、90 份技能（89 上游 + 插件自带 `vibe-trading-chart`）。** 会话激活时注册 6 个常驻工具 + 4 个网关工具；其余 83 个 worker 工具
   按 9 个工具组加载（`research` / `research-workflow` / `backtest` / `quant` / `verify` / `team` /
   `trading-reads` / `goals` / `runio`）。
 - **提示词缓存稳定。** 激活后工具定义块不再变化；稳态约 12.5k tok（工具定义 ≈1.8k + 提示词 ≈10.9k）。
@@ -31,6 +32,13 @@ npm 包：[`@monsterlee/dsh-vibe-trading`](https://www.npmjs.com/package/@monste
   evidence / derived 三类检查在数字回答被接受前运行，轮末 `turnTail` 面板展示核实明细。机制见
   [docs/number-verification.md](docs/number-verification.md)。
 - **按会话激活。** `/vibe-trading on` 只影响当前会话；reload/升级后，日志里带 `on` 的会话会自动恢复。
+- **回测结果可视化。** 回测结束后，回答下方出现该轮 run 的**回测卡片**（单 run 为 `回测结果 · <run>`；
+  同轮多个 run 时在卡片内展开/收起）；点开右栏图表可看 K 线与买卖点、
+  目标/实际权重、净值与基准、回撤曲线、交易明细和回撤区间，并叠加指标与标注：agent 可通过 run 根目录的
+  `chart_spec.json` 声明策略指标（含计算输入）、水平/垂直/趋势线、区间和事件点，以及 host 重算的
+  `zscore_cumsum` 衍生序列；没有声明时退回源码推断（带证据，未识别时显示 MA5/MA20 参考线）。
+  只读 run 产物、不修改 Vibe-Trading；解析失败会原样显示原因。图表 tab 标题为 `回测 · <run key 末两段>`，
+  日线用日期字符串、日内 run 用 UTC 时间戳；详细参数/上限见 [docs/backtest-workflow.md](docs/backtest-workflow.md)。
 - **不覆盖宿主行。** `cordis.patch.yml` 只插入本插件一行，不改任何宿主配置。回测 run 目录的读写走
   Vibe-Trading 自己的 `read_file` / `write_file`（Python worker 不受 DSH 文件沙箱限制）。
 
@@ -80,7 +88,7 @@ git clone https://github.com/lee88688/dsh-vibe-trading.git
 cd dsh-vibe-trading
 pnpm install        # 安装开发依赖，并通过 prepare 构建 dist/
 pnpm hooks:install  # 安装 commit-msg 钩子（提交规范 + Release-Gate）
-pnpm verify         # 可选：类型检查 + 构建 + 236 个测试 + manifest 校验
+pnpm verify         # 可选：类型检查 + 构建 + 440 个测试 + manifest 校验
 ```
 
 在 DSH 里用 `plugin_manager install_bundle target = "<本仓库的绝对路径>"` 安装，或在
@@ -115,13 +123,16 @@ pnpm verify         # 可选：类型检查 + 构建 + 236 个测试 + manifest 
 ## 校验
 
 ```bash
-pnpm verify       # 类型检查 + 构建 + 单元测试 + manifest
+pnpm verify       # 类型检查 + 构建 + 单元测试 + test-count 校验 + manifest
 pnpm verify:all   # 再加 docs/private/tools/pin/surface/worker/grounding
+pnpm verify:ci    # publish workflow 用的 Node 检查子集；CI 分步跑同样内容
 ```
 
-当前基线：**236/236** Node 测试、manifest 全部通过、`check_pin.mjs` 0 FAIL。Python 检查
-（`check:worker`、`check:grounding`）需要 `uv sync` 和外网，见
-[docs/development.md](docs/development.md) §2。CI 在 Linux 和 Windows 上运行 Node 部分。
+当前基线：**440/440** Node 测试、manifest 全部通过、`check_pin.mjs` 0 FAIL。Python 检查需要装有
+`vibe-trading-ai` 的 Python 环境（`uv sync` 生成 `.venv/`，或已安装的运行时 venv）；其中 `check:worker`
+还需要外网，`check:grounding` 与 `check:surface` 可离线运行，见
+[docs/development.md](docs/development.md) §2。CI 在 Linux 和 Windows 上运行 Node 部分，并在 Linux 上做
+release plan 与 `npm pack --dry-run` 检查。
 
 发布按 [conventional commits](CONTRIBUTING.md#commits-and-releases) 自动进行：main 上 CI 绿后推导版本、
 打 tag 并发布 npm；改到发布风险面时，提交必须带 `Release-Gate: verified` footer。
@@ -133,9 +144,10 @@ pnpm verify:all   # 再加 docs/private/tools/pin/surface/worker/grounding
 | [AGENTS.md](AGENTS.md) | 跨会话交接：规则、环境、代码地图、调试 |
 | [docs/README.md](docs/README.md) | 文档索引与维护约定 |
 | [docs/architecture.md](docs/architecture.md) | 设计事实与组件边界 |
-| [docs/decisions.md](docs/decisions.md) | 已定设计决策（D1–D29） |
+| [docs/decisions.md](docs/decisions.md) | 已定设计决策（D1–D35） |
 | [docs/number-verification.md](docs/number-verification.md) | 数字核实机制与计算工具 |
 | [docs/data-sources.md](docs/data-sources.md) | 行情数据来源、失败原因与用户配置 |
+| [docs/backtest-workflow.md](docs/backtest-workflow.md) | 回测 run 结构、`config.json` 参数、策略契约与图表数据来源 |
 | [docs/development.md](docs/development.md) | 开发环境、校验、真机验收、真实会话测试、发版 |
 | [docs/tool-surface.md](docs/tool-surface.md) | 逐工具暴露/接管/禁用对照表 |
 | [docs/postmortems/install-hang.md](docs/postmortems/install-hang.md) | 首次安装挂起的复盘 |
@@ -155,6 +167,11 @@ pnpm verify:all   # 再加 docs/private/tools/pin/surface/worker/grounding
   而不是静默接受未核实数字。
 - **数据源不是永远可用。** 部分数据源需要凭据、会限流，或从当前网络不可达。模型应明确说“未取到”，
   不能从记忆补数字。
+- **回测图表只能从对话里的回测卡片进入。** 不提供 run 列表/历史浏览；刷新后重新点卡片即可。指标优先用
+  `chart_spec.json` 的声明，未声明时是源码推断（未识别/未声明的自定义公式不画）；自定义衍生序列目前
+  只支持 host 重算的 `zscore_cumsum`，不接受手写数据点或脚本；声明上限为 8 个指标、40 条标注、3 条衍生
+  序列，标注时间必须匹配 bar、价格允许 1% 跨度容差，非法条目会跳过并给出 quality note；run 产物缺失时
+  图表会显示具体错误而不是猜测数据。
 - **第三方斜杠命令显示面受限。** DSH 0.3.0-rc.2 不给非宿主命令画图标或本地化标题；`/vibe-trading`
   只显示描述和输入提示。
 - **profile 设置的生效时机不同。** `verification.*` 和 worker 超时对下一次工具调用生效；
@@ -173,7 +190,8 @@ pnpm verify:all   # 再加 docs/private/tools/pin/surface/worker/grounding
 
 本项目使用 [MIT 许可证](LICENSE)。提示词正文、工具名、工具描述和 schema 改编自
 [HKUDS/Vibe-Trading](https://github.com/HKUDS/Vibe-Trading)（同为 MIT）。上游版权与许可声明完整
-转载在 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。运行时包 `vibe-trading-ai` 由 `init` 单独
-安装，保留其自身的许可证和声明。
+转载在 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)；其中也列出打进 client bundle 的
+`lightweight-charts`（Apache-2.0）、`fancy-canvas`（MIT）以及构建工具 `esbuild`（MIT）的许可。
+运行时包 `vibe-trading-ai` 由 `init` 单独安装，保留其自身的许可证和声明。
 
 本项目与 HKUDS 无隶属或背书关系；“Vibe-Trading”指上游项目。

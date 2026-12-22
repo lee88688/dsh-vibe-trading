@@ -82,6 +82,12 @@ export interface PluginContext {
   effect?: (factory: () => any) => any
   tools: { register(definition: ToolDefinition): any }
   commands: { register(command: any): any }
+  /** Optional service read (Cordis); absent on older/composed contexts. */
+  get?: (name: string) => any
+  /** Optional service-scoped fiber (Cordis): runs `callback` once `deps` exist. */
+  inject?: (deps: string[], callback: (child: any) => any) => any
+  /** Optional host event subscription. */
+  on?: (event: string, listener: (...args: any[]) => any) => any
 }
 
 /** Per-session activation state. */

@@ -48,4 +48,3 @@ _personal/
 scripts/env/*.json
 !scripts/env/bundles.json
 scripts/validate/worker-check.json
-scripts/validate/fixtures/grounding-work/

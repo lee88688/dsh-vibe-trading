@@ -7,7 +7,7 @@
  *
  * Enforces the conventional-commit format that drives automatic releases, and
  * requires a `Release-Gate: verified` footer when the staged changes touch the
- * release risk surface (prompt/, worker/, toolsets.json, client.js, engines.dsh).
+ * release risk surface (prompt/, worker/, toolsets.json, client/**, engines.dsh).
  *
  * The hook can be bypassed with `SKIP_COMMIT_HOOK=1 git commit ...`; the release
  * workflow still refuses to publish an unverified risky change.

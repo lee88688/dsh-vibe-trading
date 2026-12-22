@@ -684,15 +684,30 @@ def check_skills(vt: dict, worker: dict) -> None:
     installed = {s["name"]: s for s in scan_skill_dir(installed_dir)}
     vendor = {s["name"]: s for s in scan_skill_dir(VENDOR / "agent" / "src" / "skills")}
     wk = {s.get("name"): s for s in worker.get("skills") or [] if s.get("name")}
+    # Plugin-owned skills (skills/ in this repo, injected into VT's SkillsLoader
+    # by the worker) are expected extras in worker skills/list; they are not
+    # upstream drift. Derived from the repo so renamed/removed skills still get
+    # noticed.
+    plugin_skills = {s["name"] for s in scan_skill_dir(REPO / "skills")}
     advertised, core, _ = advertised_sets(json.loads(read(REPO / "toolsets.json") or "{}"))
     prompt = read(REPO / "prompt" / "vibe-trading.md")
     bridge = read(REPO / "prompt" / "bridge.md")
 
     if installed and wk:
         missing = sorted(set(installed) - set(wk))
-        extra = sorted(set(wk) - set(installed))
+        extra = sorted(set(wk) - set(installed) - plugin_skills)
         if missing or extra:
             add("SKILL01", "P1", "skills", f"worker skills/list 与安装包技能目录不一致：缺 {len(missing)}/多 {len(extra)}", f"缺 {missing[:6]}｜多 {extra[:6]}", "[代码] 检查 worker skills/list 与 SkillsLoader")
+        plugin_missing = sorted(plugin_skills - set(wk))
+        if plugin_missing:
+            add(
+                "SKILL01b",
+                "P1",
+                "skills",
+                f"插件自带技能未出现在 worker skills/list：{plugin_missing}",
+                f"skills/ 期望额外项 {sorted(plugin_skills)}",
+                "[代码] 检查 worker 的插件技能注入（skills/ → SkillsLoader）",
+            )
         desc_diff = [n for n in sorted(set(installed) & set(wk)) if installed[n]["description"] != (wk[n].get("description") or "")]
         if desc_diff:
             add("SKILL02", "P2", "skills", f"技能 description 与安装包不一致：{len(desc_diff)} 个", ", ".join(desc_diff[:8]), "[环境] 恢复技能文件或重装包")
@@ -1041,6 +1056,8 @@ def main() -> int:
 
     advertised, _core, _extra = advertised_sets(toolsets)
     local_tools = _extra["local"]
+    plugin_skills = {s["name"] for s in scan_skill_dir(REPO / "skills")}
+    worker_skill_names = {s.get("name") for s in worker.get("skills") or [] if s.get("name")}
     surface = {
         "pluginVersion": plugin_version(),
         "vtVersion": vt.get("version", ""),
@@ -1049,6 +1066,8 @@ def main() -> int:
         "mcpCount": len(vt.get("mcp") or []),
         "workerCount": len(worker.get("tools") or []),
         "skillCount": len(worker.get("skills") or []),
+        "pluginSkillCount": len(plugin_skills),
+        "upstreamSkillCount": len(worker_skill_names - plugin_skills),
         "advertisedCount": len(advertised | local_tools),
         "hiddenCount": len({t["name"] for t in worker.get("tools") or []} - advertised - local_tools),
         "verificationEnabled": bool(((cfg.get("verification") or {}).get("enabled"))),
@@ -1081,7 +1100,8 @@ def main() -> int:
     )
     print(
         f"surfaces  VT registry {surface['registryCount']} | MCP {surface['mcpCount']}"
-        f" | worker {surface['workerCount']} | skills {surface['skillCount']}"
+        f" | worker {surface['workerCount']}"
+        f" | skills {surface['skillCount']} ({surface['upstreamSkillCount']} upstream + {surface['pluginSkillCount']} plugin)"
         f" | advertised {surface['advertisedCount']} | hidden {surface['hiddenCount']}"
     )
     if surface["workerError"]:

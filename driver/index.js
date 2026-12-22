@@ -6,8 +6,10 @@
  * prompt so the same session can be observed by the user and audited from its
  * session log / grounding artifacts.
  *
- * The plugin is installed disabled; enable it only while testing. Handles stay
- * alive after the turn so the session remains visible; `dispose` removes the
+ * The plugin is installed enabled by default; keep it enabled while testing
+ * and normally after testing. Handles stay alive after the turn so the session
+ * remains visible; unloading the plugin disposes them and can make their
+ * sessions disappear from the sidebar until reopened; `dispose` removes the
  * session (the Agent handle contract does that).
  */
 

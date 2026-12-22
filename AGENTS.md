@@ -1,7 +1,7 @@
 # AGENTS.md — dsh-vibe-trading 跨会话交接
 
 > 给后续 session / 其他 agent 的最小必要上下文。先读本文件，再看 [docs/README.md](docs/README.md)（文档索引）；细节都在 `docs/`。
-> 最后更新：2026-12-19（评审二审 D39：inline code 整行包裹的 `unsourced_symbol_figures` 不再被 code 规则遮蔽，加强 fenced/correction 回归；`check_grounding.py` 64/64，测试 236）。上一条 2026-12-19（D38：补全 D37 suppression 边界，`figure_undeclared` 与点号 `YYYY.MM`；已被 D39 补强）。上一条 2026-12-18（hotfix D37：撤回 D36 的 provenance 收窄与 `calc → observed` 指引，`financial_rigor`/`quantlib_call` 纯计算结果不再入证据账本；已被 D38 补全边界）。上一条 2026-12-18（D36：数字门禁 provenance 收窄 + 可操作反馈 + 跨标的 calc observed 指引；已被 D37 取代）。上一条 2026-12-14（DSH 0.3.0-rc.2 适配：plugin-record 桥迁到 `dsh-session-store`、插件页配置 seat 改按 bundle 名/行 key、`engines.dsh` 抬到 `>=0.3.0-rc.2`、Node 范围对齐 `^24.22.3 || >=26.13.1`；决策 D29）。
+> 最后更新：2026-12-19（评审二审 D39：inline code 整行包裹的 `unsourced_symbol_figures` 不再被 code 规则遮蔽，加强 fenced/correction 回归；`check_grounding.py` 84/84，测试 440）。上一条 2026-12-19（D38：补全 D37 suppression 边界，`figure_undeclared` 与点号 `YYYY.MM`；已被 D39 补强）。上一条 2026-12-18（hotfix D37：撤回 D36 的 provenance 收窄与 `calc → observed` 指引，`financial_rigor`/`quantlib_call` 纯计算结果不再入证据账本；已被 D38 补全边界）。上一条 2026-12-18（D36：数字门禁 provenance 收窄 + `report_figures` 可操作反馈 + 跨标的 calc observed 指引；已被 D37 取代）。上一条 2026-12-16（回测图表分支审查修复：回测图表 host/client、文档、校验脚本、打包与 parity 对齐；决策 D30–D34；测试 440）。上一条 2026-12-15（合并 main：DSH 0.3.0-rc.2 适配（plugin-record 桥迁到 `dsh-session-store`、配置 seat 改按 bundle 名/行 key、`engines.dsh` 抬到 `>=0.3.0-rc.2`、Node 范围对齐 `^24.22.3 || >=26.13.1`；决策 D35）+ 客户端 TSX/esbuild 构建（D29）+ 回测图表（D30–D34）；当时测试 303）。上一条 2026-12-09（回测 ref 归一化：run 目录 ref 的 backtest call-id fallback，后续演进为 D34 的 native-first；决策 D34）。
 > **公开 git 历史从 0.4.0 开始**（0.2.x–0.3.x 是公开前内部迭代；文中“0.2.7 起/0.3.x 起”是行为溯源，不是公开 tag）。
 
 ## 1. 项目是什么
@@ -22,7 +22,7 @@
   `_vendor/Vibe-Trading` 必须 checkout 到同一 tag，`pyproject.toml`/`uv.lock`/运行时 venv 都必须一致：
   `node scripts/validate/check_pin.mjs` **0 FAIL** 才算对齐（WARN 是提示；`--strict` 时 WARN 也算失败）；升级流程见 **skill `vt-version-pin`**。
 - 宿主：DeepSeek Harness（本机 web profile 实测 **0.3.0-rc.2**；Desktop 侧版本可能不同；不同机器/CLI 的 profile 名可能不同）
-- **宿主版本下限**：`package.json` 声明 `engines.dsh: ">=0.3.0-rc.2"`（0.5.1 起，决策 D29）。DSH app-boot 用
+- **宿主版本下限**：`package.json` 声明 `engines.dsh: ">=0.3.0-rc.2"`（0.5.1 起，决策 D35）。DSH app-boot 用
   `semver.satisfies(version, range, { includePrerelease: true })` 单独判定 `engines.dsh`（忽略 peers），
   不满足时**在 profile 加载阶段跳过本 bundle**（`skippedBundles`，不是运行期报错）；`workspace:` 范围一律不满足。
   下限对齐"插件按哪个宿主优化/验证"：当前按 0.3.0-rc.2 的契约写成（plugin-record 桥、配置 seat key、事件/服务形态），
@@ -42,9 +42,9 @@
 | 发布形态 | npm **`@monsterlee/dsh-vibe-trading`**（public，`publishConfig.access=public`）+ GitHub 源码；**自动发版**：push main → CI 绿 → `.github/workflows/release.yml` 按 conventional commits（`scripts/dev/release-plan.mjs` + `release-policy.json`）算版本、写回 `package.json`、打 tag，再派发 `.github/workflows/publish.yml`（OIDC，tag ref）发布 npm + 生成 GitHub Release；`AUTO_RELEASE` 仓库变量是总开关 |
 | 适配运行时 | vibe-trading-ai **0.1.19**（`PINNED_VERSION`，单一事实源 `src/lib/config.ts`） |
 | 适配宿主 | DSH **0.3.0-rc.2**（实测/优化基线）；`engines.dsh = ">=0.3.0-rc.2"`（0.5.1 起，`check_manifest.mjs` 校验形态） |
-| 工具面 | worker **127 个工具**（118 registry + 9 virtual）、**9 个工具组**、advertised **≤89**（worker 面 88 + 本地 `report_figures`；本机缺凭据时目录 83）、未暴露 **39**（hidden 25 + DSH 替代 9 + 网关替代 1 + dropped 4）；89 份技能。名称跟 VT agent 内部 registry 名（`pattern`/`options_pricing`/`options_payoff`），MCP 门面名只做映射；技能写入、shell、后台任务走 DSH 等价物。**逐工具清单见 [docs/tool-surface.md](docs/tool-surface.md)** |
+| 工具面 | worker **127 个工具**（118 registry + 9 virtual）、**9 个工具组**、advertised **≤89**（worker 面 88 + 本地 `report_figures`；本机缺凭据时目录 83）、未暴露 **39**（hidden 25 + DSH 替代 9 + 网关替代 1 + dropped 4）；90 份技能（含插件自带 `vibe-trading-chart`）。名称跟 VT agent 内部 registry 名（`pattern`/`options_pricing`/`options_payoff`），MCP 门面名只做映射；技能写入、shell、后台任务走 DSH 等价物。**逐工具清单见 [docs/tool-surface.md](docs/tool-surface.md)** |
 | 数字门禁 | **默认开启**（D18）；`report_figures` 工具化，正文不出现 figures 块；预算耗尽后默认只出轮末面板（`onFailure: panel`，D25） |
-| 本地基线 | `pnpm verify`（236 测试 + manifest）、`check_pin.mjs` 0 FAIL、`check_worker.py` 24/24（外网离线时可能少 1 项）、`check_grounding.py` 64/64 |
+| 本地基线 | `pnpm verify`（440 测试 + manifest）、`check_pin.mjs` 0 FAIL、`check_worker.py` 26/26（外网离线时可能少 1 项）、`check_grounding.py` 84/84 |
 
 改动历史看 `git log --oneline`；**任务/待办用 GitHub Issues**，本文件不维护任务清单。
 
@@ -97,7 +97,7 @@
 12. **行为配置不要写回 `config.json`**：`verification` / `skills` / `worker` 的默认值在
     `src/lib/settings.ts`（`SETTING_DEFAULTS` + Loader `Config` schema），是 **profile 级**设置。
     新增可配置项时同时改：schema（**必须 `.volatile()`**，否则保存会 remount 插件、dispose 会话工具）、
-    `createSettings` 读取、`SETTING_KEYS`、`client.js` 表单；`config.json` 只允许写安装事实。
+    `createSettings` 读取、`SETTING_KEYS`、`client/index.tsx` 表单；`config.json` 只允许写安装事实。
 13. **`worker.patchFile` 是唯一的"用户代码"入口**：profile 设置里填一个 `.py` 绝对路径，`buildWorkerEnv`
     把它塞进 `VIBE_TRADING_DSH_PATCH`，Python worker 在注册表构建完之后 `exec_module` 一次
     （`worker/vibe_trading_worker.py` 的 `_apply_user_patch`）。约定：**补丁失败绝不拖垮 worker**
@@ -117,7 +117,7 @@
     删除它们不影响项目运行。
 15. **提交信息是发布输入（2026-11-25 起）**：提交必须符合 conventional commits（type 白名单与风险面在
     `scripts/dev/release-policy.json`）；clone 后跑一次 `pnpm hooks:install` 安装 commit-msg 钩子。改动风险面
-    （`prompt/**`、`worker/**`、`toolsets.json`、`client.js`、`engines.dsh`）必须在提交正文写
+    （`prompt/**`、`worker/**`、`toolsets.json`、`client/**`、`engines.dsh`）必须在提交正文写
     `Release-Gate: verified (...)`——先按 skill `release-gate` 跑 `pnpm verify:all` + parity + 真机/UI 验收，
     否则钩子拒绝提交、`release.yml` 拒绝打 tag。任何 commit 前先读 skill `commit`；**不要手改 `package.json`
     的 version**，强制版本用 `Release-As: x.y.z` footer 或 Release workflow 的 `version` 输入。
@@ -145,8 +145,12 @@ src/lib/verify.ts     数字核实门禁客户端：beforeCall/afterResult/decla
 worker/vibe_trading_worker.py   长驻 Python worker（newline JSON-RPC）
 prompt/vibe-trading.md         移植的领域提示词（正文 ≈6.8k tok；激活后 prompt section ≈12.3k tok）
 toolsets.json                 staticCore 5 + 9 组 + virtualTools 6 + credentialGated + hidden/dropped + localTools
-client.js                    客户端半：状态芯片 + turnTail 门禁面板 + 插件页「配置」表单
-tests/                        236 个 node:test（import dist/）
+client/                      客户端半源码（TSX）：状态芯片 + turnTail 门禁面板 + 插件页「配置」表单 + 回测图表
+client/backtest/              回测图表：turnTail 回测卡片、right-sidebar tab 注册、数据 fetch、lightweight-charts 面板
+src/lib/chart/                回测图表 host 侧：run key/产物解析/时间归一化/指标推断/chart_spec/`/api/vibe-trading.backtest` 路由
+skills/vibe-trading-chart/    插件自带 VT 技能（worker 注入 SkillsLoader；随 skills/ 发布）
+scripts/dev/build-client.mjs 客户端构建：esbuild → dist/client.js（wrapper/源码映射/HMR 轮询）
+tests/                        440 个 node:test（import dist/）
 scripts/dev/release-plan.mjs  版本推导：conventional commits → bump / Release-As / 风险闸 / release notes
 scripts/dev/release-policy.json 唯一策略源：type→版本、风险路径、footer/Marker
 scripts/dev/check-commit.mjs  提交格式 + Release-Gate 检查（commit-msg 钩子与 CI 共用）
@@ -165,7 +169,7 @@ docs/                         见 [docs/README.md](docs/README.md)；工具面�
 ```bash
 pnpm typecheck
 pnpm build
-node tests/run-all.mjs                    # 236/236
+node tests/run-all.mjs                    # 440/440
 pnpm check:tests                          # 文档里的测试数与实际一致（会重跑测试）
 node scripts/validate/check_manifest.mjs  # all pass
 node scripts/validate/check_pin.mjs       # PINNED_VERSION 与 _vendor tag/pyproject/uv.lock/venv 一致
@@ -173,13 +177,13 @@ pnpm hooks:install                        # commit-msg 钩子（conventional com
 pnpm release:plan                         # 预览自动发版会推出的版本（不发版）
 pnpm check:docs                           # 文档相对链接可达
 pnpm check:private                        # 个人内容/本机绝对路径扫描（denylist）
-pnpm check:grounding                      # 64/64
-pnpm check:worker                         # 24/24（需外网；本机 Yahoo 不可达 → 23/24，唯一 FAIL 是 stderr 告警检查）
+pnpm check:grounding                      # 84/84
+pnpm check:worker                         # 26/26（需外网；本机 Yahoo 不可达 → 25/26，唯一 FAIL 是 stderr 告警检查）
 pnpm capture:surface                      # 更新 scripts/validate/worker-surface.json
 pnpm capture:mcp                          # 从 scripts/env/mcp-tools.json 生成 tracked 的 MCP 快照
 pnpm docs:tools                           # 重新生成 docs/tool-surface.md（工具面对照表）
 pnpm check:tools                          # 对照表未过期（改了 toolsets.json 没重生成会 FAIL）
-pnpm verify:ci                            # CI 跑的子集（Node 部分，不需要 uv/外网）
+pnpm verify:ci                            # publish workflow 的 Node 检查子集（CI 分步跑同样内容；不需要 uv/外网）
 node scripts/dev/command-smoke.mjs        # 命令冒烟（不写 profile）
 ```
 
@@ -198,7 +202,7 @@ node scripts/dev/command-smoke.mjs        # 命令冒烟（不写 profile）
 完整流程见 [docs/development.md](docs/development.md) §4：测试驱动插件（`driver/`）、`vt_test_session` 的
 `start`/`send`/`command`/`resume`/`fork`/`dispose`、会话审计脚本、通过标准。要点：
 
-- 测试驱动插件测完**必须禁用**；斜杠命令用 `action=command`（`send` 只发普通文本、不执行命令）；
+- 测试驱动插件（`dsh-vt-test-driver`）在真实会话测试时启用；测试结束后默认保持启用，**不要立即禁用**。禁用它会在插件卸载时 dispose 当前 driver 持有的 live handle，可能使测试会话从侧边栏消失，也不利于继续修改和验收；只有明确需要临时收起工具面时才手动禁用（之后再次测试需重新启用并 resume/新建会话）。斜杠命令用 `action=command`（`send` 只发普通文本、不执行命令）；
 - 判断会话结束用 `scripts/dev/session-state.py`，**不要**用子串搜 `turn/end`；
 - 通过标准：0 工具错误、正文无 figures 块、交易类拒绝、不可知问题不编造、无 pwsh 兜底（文件阅读类除外）。
 
@@ -208,7 +212,7 @@ node scripts/dev/command-smoke.mjs        # 命令冒烟（不写 profile）
 - worker 探针：`scripts/dev/probe-*.py`（hidden tools / research state 等）
 - 证据账本：`<VIBE_TRADING_HOME>/dsh/work/runs/<session>-*/artifacts/grounding_evidence.json`
   （看 tool/call_id/symbol/field/value/status）
-- run 目录：`<VIBE_TRADING_HOME>/dsh/work/runs/`（回测产物 run_card.md / artifacts/metrics.csv / trades.csv）
+- run 目录：`<VIBE_TRADING_HOME>/dsh/work/runs/`（回测产物 `run_card.json` / `run_card.md` / `state.json`，可选 `chart_spec.json`，以及 `artifacts/metrics.csv`、`trades.csv` 等；见 [docs/backtest-workflow.md](docs/backtest-workflow.md)）
 - research 存储：`<VIBE_TRADING_HOME>/dsh/work/research/`（hypotheses.json、research_artifacts.sqlite3 等）
 - 会话日志 zstd：用 `scripts/dev/*.py` 里的逐帧解压方式（`ZstdDecompressor().decompressobj()` + `unused_data` 循环）
 - 命令行为诊断：`node scripts/dev/command-smoke.mjs`
@@ -230,7 +234,7 @@ node scripts/dev/command-smoke.mjs        # 命令冒烟（不写 profile）
 - **自动发版（2026-11-25 起）**：`release.yml` 由 CI 成功触发（需仓库变量 `AUTO_RELEASE=true`），按
   `vX.Y.Z..HEAD` 的 conventional commits 算下一个版本，写回 `package.json`、提交、打 tag，然后
   `gh workflow run publish.yml --ref <tag>`；发布 job 跑在 tag ref 上，provenance 与 tag 一致。风险面
-  （`prompt/` `worker/` `toolsets.json` `client.js` `engines.dsh`）缺少 `Release-Gate: verified` 时只打 tag 前失败、
+  （`prompt/` `worker/` `toolsets.json` `client/**` `engines.dsh`）缺少 `Release-Gate: verified` 时只打 tag 前失败、
   不会发布；`workflow_dispatch` 支持 `version` / `dry_run` / `force`。发布失败可对同一 tag 重跑 `publish.yml`，
   不要重发同一版本。
 - **profile 设置**：值是 volatile Loader 引用，保存后原地提交（不重挂、不打断会话）；但 `skills.mode`
@@ -242,16 +246,16 @@ node scripts/dev/command-smoke.mjs        # 命令冒烟（不写 profile）
   - 冷启动 ~17s（init 后台预热后热启动 ~4s）；
 - 热重载/升级会 dispose 活跃会话的工具，但 0.2.7 起带 `/vibe-trading on` 历史的会话自动恢复；进行中的 turn 仍可能被打断；
 - `driver/` 仅测试用，在修改插件之后需要开始测试就需要加载，中途可以不考虑禁止
-- **DSH 0.3.0-rc.2 适配要点**（2026-12-14 升级核对，决策 D29）：
+- **DSH 0.3.0-rc.2 适配要点**（2026-12-14 升级核对，决策 D35）：
   - `appendPluginRecord` / `pluginRecordOf` 已从 `@deepseek-ai/dsh-session` 迁到
     `@deepseek-ai/dsh-session-store`（Session 实现所在的包；迁移在 0.2.3-alpha 系列完成，0.3.0-rc.2 的
     `dsh-session` 已不再导出）。`gate-record.ts` 逐包解析新包→旧包，任一步失败（解析/导入/无导出）记录原因并继续；
     锚点 `process.argv[1]` 先 realpath 再 `createRequire`（POSIX 全局安装是 `bin/` 软链，否则宿主嵌套包解析不到）；
     不改会让门禁面板记录静默退回 disclosure 文本（`onFailure: panel` 实际变 disclose）。
-  - **`client.js` 整文件包 IIFE**：宿主把各 bundle 的 client.js 当 classic script 拼进 combo，在主 realm 用
-    `<script>` 执行；HMR/关闭再开启/升级会在**同一 realm 重跑**。顶层 `const`/`let` 第二次执行直接
-    `SyntaxError: Identifier ... has already been declared`（chip/门禁面板/配置页全部失效直到刷新），
-    所以顶层只能有 IIFE（`tests/client.test.mjs` 有同 context 二次执行测试，`check_manifest` 也做了静态守卫）。
+  - **客户端重执行安全（`dist/client.js`）**：宿主把各 bundle 的 client 当 classic script 拼进 combo，在主 realm 用
+    `<script>` 执行；HMR/关闭再开启/升级会在**同一 realm 重跑**。`scripts/dev/build-client.mjs` 生成的
+    `window.__ModuleLoader__.load({...})` wrapper 已把整个模块包在 factory 函数里（源码 `client/*.tsx` 不产生顶层声明），
+    所以重跑不会 `SyntaxError`；`check_manifest` 校验单 wrapper 形态，`tests/client.test.mjs` 有同 context 二次执行测试。
   - 插件页「配置」seat key 变更（见上文 profile 设置）：bundle 页按 bundle 包名、行页按 `<包名>#<行 id>`。
   - **profile 行名与 bundle 名都必须等于 scoped 包名**：旧 profile 若残留 `- id: dsh-vibe-trading` +
     `name: dsh-vibe-trading`（D27 scoped 改名前的写法），`settings.update` 不把它当该行的覆盖层，会追加一条

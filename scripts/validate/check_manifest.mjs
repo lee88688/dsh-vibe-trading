@@ -121,6 +121,22 @@ function stripJsComments(source) {
   return out
 }
 
+/** Minimal YAML frontmatter reader for SKILL.md files (top-level scalar keys). */
+function parseSkillFrontmatter(text) {
+  if (!text.startsWith('---')) return null
+  const end = text.indexOf('\n---', 3)
+  if (end < 0) return null
+  const meta = {}
+  for (const line of text.slice(3, end).split(/\r?\n/)) {
+    if (line.trim() === '' || /^\s/.test(line) || !line.includes(':')) continue
+    const index = line.indexOf(':')
+    const key = line.slice(0, index).trim()
+    const value = line.slice(index + 1).trim().replace(/^['"]|['"]$/g, '')
+    if (key !== '') meta[key] = value
+  }
+  return meta
+}
+
 const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))
 
 check('package.json manifest', () => {
@@ -165,6 +181,37 @@ check('package.json manifest', () => {
   }
   const iconSize = statSync(path.join(root, 'icon.svg')).size
   must(iconSize > 0 && iconSize < 256 * 1024, `icon size ${iconSize} out of range`)
+})
+
+check('package publishing metadata', () => {
+  const files = (pkg.files ?? []).map((entry) => String(entry).replace(/\/+$/, ''))
+  for (const required of ['skills', 'THIRD-PARTY-NOTICES.md']) {
+    must(files.includes(required), `package.json "files" must include ${required}`)
+  }
+  const typecheck = pkg.scripts?.typecheck
+  must(
+    typeof typecheck === 'string' && typecheck.includes('tsconfig.client.json'),
+    'package.json typecheck must include tsconfig.client.json (the client half is typechecked too)',
+  )
+})
+
+check('chart dependencies stay build-time and are noticed', () => {
+  const dev = pkg.devDependencies ?? {}
+  for (const name of ['lightweight-charts', '@types/react']) {
+    must(
+      typeof dev[name] === 'string' && dev[name].trim() !== '',
+      `package.json devDependencies.${name} missing (chart and client types must stay build-time only)`,
+    )
+  }
+  const runtimeDeps = Object.keys(pkg.dependencies ?? {})
+  must(
+    runtimeDeps.length === 0,
+    `package.json must not declare runtime dependencies (found: ${runtimeDeps.join(', ')}); the client bundle is built, not installed`,
+  )
+  const notices = readFileSync(path.join(root, 'THIRD-PARTY-NOTICES.md'), 'utf8')
+  for (const name of ['lightweight-charts', 'fancy-canvas']) {
+    must(notices.includes(name), `THIRD-PARTY-NOTICES.md must cover ${name}`)
+  }
 })
 
 check('cordis.patch.yml shape', () => {
@@ -333,6 +380,30 @@ check('prompt assets present', () => {
   for (const file of ['prompt/vibe-trading.md', 'prompt/bridge.md']) fileExists(file)
 })
 
+check('plugin skill assets', () => {
+  const skillsDir = path.join(root, 'skills')
+  must(existsSync(skillsDir) && statSync(skillsDir).isDirectory(), 'skills/ directory missing')
+  const dirs = readdirSync(skillsDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort()
+  must(dirs.length > 0, 'skills/ contains no plugin skill')
+  for (const dir of dirs) {
+    const skillFile = path.join(skillsDir, dir, 'SKILL.md')
+    must(existsSync(skillFile), `skills/${dir}/SKILL.md missing`)
+    const meta = parseSkillFrontmatter(readFileSync(skillFile, 'utf8'))
+    must(meta !== null, `skills/${dir}/SKILL.md must start with YAML frontmatter`)
+    must(typeof meta.name === 'string' && meta.name !== '', `skills/${dir}/SKILL.md frontmatter needs name`)
+    must(meta.name === dir, `skills/${dir}/SKILL.md frontmatter name must be ${dir}`)
+    must(
+      typeof meta.description === 'string' && meta.description !== '',
+      `skills/${dir}/SKILL.md frontmatter needs description`,
+    )
+    must(typeof meta.category === 'string' && meta.category !== '', `skills/${dir}/SKILL.md frontmatter needs category`)
+  }
+  must(dirs.includes('vibe-trading-chart'), 'skills/vibe-trading-chart/SKILL.md missing')
+})
+
 check('client half (composer chip) declared', () => {
   const client = pkg.dsh?.client
   must(client, 'dsh.client missing')
@@ -342,37 +413,59 @@ check('client half (composer chip) declared', () => {
     Array.isArray(client.inject) && client.inject.includes('@deepseek-ai/dsh-client-ui-conversation'),
     'dsh.client.inject must order after dsh-client-ui-conversation',
   )
-  must(pkg.exports?.['./client'] === './client.js', 'exports "./client" must point at ./client.js')
-  const file = fileExists('client.js')
+  must(
+    Array.isArray(client.inject) && client.inject.includes('@deepseek-ai/dsh-client-ui-sidebar-right'),
+    'dsh.client.inject must order after dsh-client-ui-sidebar-right (backtest chart tab)',
+  )
+  must(
+    pkg.exports?.['./client'] === './dist/client.js',
+    'exports "./client" must point at the built ./dist/client.js (run `pnpm build:client`)',
+  )
+  const file = fileExists('dist/client.js')
   const source = readFileSync(file, 'utf8')
   const rowId = /^\s*-\s+id:\s*(\S+)/m.exec(readFileSync(path.join(root, 'cordis.patch.yml'), 'utf8'))?.[1]
   must(rowId, 'cannot read the plugin row id from cordis.patch.yml')
-  // Strip comments first: explanatory text in this file also names the slots,
-  // and a comment must not satisfy a structural guard.
-  const code = stripJsComments(source)
-  must(code.includes('__ModuleLoader__.load'), 'client.js must register through __ModuleLoader__.load')
-  // The host runs client.js as a classic script in the page realm and re-runs it
-  // on HMR/reload; top-level const/let would throw "already been declared". The
-  // whole file must execute inside an IIFE (the two-load test in
-  // tests/client.test.mjs asserts this behaviourally too).
+  // The bundle is generated by scripts/dev/build-client.mjs: exactly one
+  // `window.__ModuleLoader__.load({ id, factory })` wrapper with every module
+  // statement inside the factory. The host runs it as a classic script in the
+  // page realm and re-runs it on HMR/reload, so nothing may be declared at the
+  // top level; the wrapper shape plus the two-run test in tests/client.test.mjs
+  // guard that (the old hand-written client.js needed an explicit IIFE).
   must(
-    /^;?\s*\(\s*\(\s*\)\s*=>\s*\{/.test(code.trimStart()),
-    'client.js must execute inside an IIFE: the host re-runs it in the same realm on HMR/reload, so top-level const/let would throw',
+    /^window\.__ModuleLoader__\.load\(\{/.test(source.trimStart()),
+    'dist/client.js must start with one window.__ModuleLoader__.load({...}) wrapper so HMR/reload cannot leak top-level declarations',
   )
-  const pluginIdConst = new RegExp(`(?:const|let)\\s+PLUGIN_ID\\s*=\\s*'${escapeRegExp(pkg.name)}'`)
-  const idUsesConst = /id:\s*PLUGIN_ID\b/.test(code)
-  const idUsesLiteral = new RegExp(`id:\\s*'${escapeRegExp(pkg.name)}'`).test(code)
   must(
-    idUsesConst ? pluginIdConst.test(source) : idUsesLiteral,
-    `client module id must equal the package name (${pkg.name}) via PLUGIN_ID or a literal`,
+    (source.match(/__ModuleLoader__\.load\(/g) ?? []).length === 1,
+    'dist/client.js must register through exactly one __ModuleLoader__.load call',
   )
-  must(/slots\.register\s*\(/.test(code), 'client.js must register a slot occupant')
+  // Backtest chart wiring must survive the bundle: the resource kind the sidebar
+  // type claims, the exact chart route it fetches, and the openResource call.
+  must(source.includes('vibe-trading-backtest'), 'client bundle must register the backtest resource type')
+  must(source.includes('api/vibe-trading.backtest'), 'client bundle must fetch the chart route')
+  must(source.includes('openResource'), 'client bundle must open the chart through sidebarRight.openResource')
+  // The banner is generated from package.json; accept either quote style so a
+  // bundler/minifier change does not turn this into a false negative.
+  const escapedName = pkg.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   must(
-    new RegExp(`CONFIG_ENTRY_ID\\s*=\\s*'${escapeRegExp(rowId)}'`).test(code),
+    new RegExp(`id:\\s*["'\`]${escapedName}["'\`]`).test(source),
+    'client module id must equal the package name',
+  )
+  must(source.includes('ctx.slots.register'), 'client bundle must register a slot occupant')
+  // Config seats live in the TSX source; strip comments first so explanatory
+  // text naming the slots cannot satisfy a structural guard.
+  const constantsCode = stripJsComments(readFileSync(path.join(root, 'client/constants.ts'), 'utf8'))
+  const indexCode = stripJsComments(readFileSync(path.join(root, 'client/index.tsx'), 'utf8'))
+  must(
+    new RegExp(`PLUGIN_ID\\s*=\\s*'${escapeRegExp(pkg.name)}'`).test(constantsCode),
+    `client PLUGIN_ID must equal the package name (${pkg.name})`,
+  )
+  must(
+    new RegExp(`CONFIG_ENTRY_ID\\s*=\\s*'${escapeRegExp(rowId)}'`).test(constantsCode),
     `client CONFIG_ENTRY_ID must be the patch row id (${rowId})`,
   )
   must(
-    /CONFIG_ROW_SLOT_KEY\s*=\s*`\$\{PLUGIN_ID\}#\$\{CONFIG_ENTRY_ID\}`/.test(code),
+    /CONFIG_ROW_SLOT_KEY\s*=\s*`\$\{PLUGIN_ID\}#\$\{CONFIG_ENTRY_ID\}`/.test(constantsCode),
     'CONFIG_ROW_SLOT_KEY must combine PLUGIN_ID and CONFIG_ENTRY_ID',
   )
   // DSH 0.3.0 renders the plugin page settings from two differently keyed seats;
@@ -384,25 +477,37 @@ check('client half (composer chip) declared', () => {
       `slots\\.register\\(\\s*\\{\\s*name:\\s*['"]${escapeRegExp(slot)}['"]\\s*,\\s*key:\\s*(?:${escapeRegExp(keyExpr)}|['"]${escapeRegExp(keyLiteral)}['"])\\s*\\}`,
     )
   must(
-    seatRegistration('plugins.bundle.config', 'PLUGIN_ID', pkg.name).test(code),
-    'client.js must register the bundle-page config seat keyed by PLUGIN_ID',
+    seatRegistration('plugins.bundle.config', 'PLUGIN_ID', pkg.name).test(indexCode),
+    'client/index.tsx must register the bundle-page config seat keyed by PLUGIN_ID',
   )
   must(
-    seatRegistration('plugins.row.config', 'CONFIG_ROW_SLOT_KEY', `${pkg.name}#${rowId}`).test(code),
-    'client.js must register the row-page config seat keyed by CONFIG_ROW_SLOT_KEY',
+    seatRegistration('plugins.row.config', 'CONFIG_ROW_SLOT_KEY', `${pkg.name}#${rowId}`).test(indexCode),
+    'client/index.tsx must register the row-page config seat keyed by CONFIG_ROW_SLOT_KEY',
   )
   const oldSeatKey = new RegExp(
     `name:\\s*['"]plugins\\.(?:bundle|row)\\.config['"]\\s*,\\s*key:\\s*(?:CONFIG_ENTRY_ID\\b|['"]${escapeRegExp(rowId)}['"])`,
   )
   must(
-    !oldSeatKey.test(code),
+    !oldSeatKey.test(indexCode),
     'config seats must not use the bare Loader row id (0.2.x key): it renders no settings form on 0.3.0',
+  )
+  // Both seats must survive the build, so a stale dist/client.js fails loudly.
+  must(
+    source.includes('plugins.bundle.config'),
+    'dist/client.js must contain the bundle-page config seat (run `pnpm build:client`)',
+  )
+  must(
+    source.includes('plugins.row.config'),
+    'dist/client.js must contain the row-page config seat (run `pnpm build:client`)',
   )
   // The chip reads the host projection; keep the two key strings in sync.
   const projection = readFileSync(path.join(root, 'src/lib/vibe-state.ts'), 'utf8')
   const hostKey = /VIBE_PROJECTION_KEY = '([^']+)'/.exec(projection)?.[1]
   must(hostKey, 'missing VIBE_PROJECTION_KEY in src/lib/vibe-state.ts')
-  must(code.includes(`'${hostKey}'`), `client.js must read projection '${hostKey}'`)
+  must(
+    new RegExp(`["'\`]${hostKey}["'\`]`).test(source),
+    `client bundle must read projection '${hostKey}'`,
+  )
 })
 
 check('CI workflows configure a consistent Node version', () => {

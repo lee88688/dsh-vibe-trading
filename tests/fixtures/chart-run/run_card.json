@@ -1,0 +1,31 @@
+{
+  "schema_version": "1.0",
+  "run_dir": "__RUN_DIR__",
+  "generated_at": "2024-01-05T00:00:00Z",
+  "backtest": {
+    "codes": ["TEST.SH"],
+    "start_date": "2023-12-01",
+    "end_date": "2024-01-04",
+    "interval": "1D",
+    "source": "local",
+    "initial_cash": 1000000
+  },
+  "metrics": {
+    "final_value": 1030200,
+    "total_return": 0.0302,
+    "annual_return": 0.42,
+    "max_drawdown": -0.02,
+    "sharpe": 1.5,
+    "win_rate": 1,
+    "trade_count": 1
+  },
+  "structured_metrics": {
+    "by_symbol": { "TEST.SH": { "count": 1, "total_pnl": 30 } }
+  },
+  "reproducibility": {
+    "config_hash": "fixture-config",
+    "strategy_hash": "__STRATEGY_HASH__"
+  },
+  "warnings": ["fixture warning"],
+  "citations": []
+}

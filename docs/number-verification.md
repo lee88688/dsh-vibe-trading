@@ -19,7 +19,7 @@
 - 五种 role（`src/agent/grounding/figures.py:38`）：
   | role | 含义 | 必须提供 |
   |---|---|---|
-  | `observed` | 工具返回值（如 PE），或回测输出 | `ref` = 工具名/调用 id/run 目录 |
+  | `observed` | 工具返回值（如 PE），或回测输出 | `ref` = 工具名/调用 id/run 目录/run 产物（artifact）ref；回测 summary 指标与产物值的写法见 [backtest-workflow.md](backtest-workflow.md) §5.1 |
   | `derived` | **对观测值做算术** | `note` = 公式；**所有操作数都必须是本 session 观测到的**；`ref` = 来源 |
   | `proposed` | 建议的价位（入场/止损/目标） | 必须落在观测价格区间内，或给公式 |
   | `cited` | 来自本 session 之外 | 同一句话+note 里注明来源 |
@@ -93,7 +93,8 @@ symbol 锚定拒绝，引导模型用 `financial_rigor calc`/`quantlib_call` 计
 - 验证：main `check_grounding.py` 64/64（D38 新增 inline 未声明 figure、合法月份小数、真实日期
   正向豁免、fenced code 正向、过滤后 correction prompt；D39 新增整行 symbol 归属回归，并让
   fenced 测试直接走 `_filter_issues`、correction prompt 测试包含实际被过滤的 version/URL 数字）；
-  feature 分支 84/84；Node 测试 main 保持 236、feature 分支保持 440。D36①③ 已被 D37 取代。
+  feature 分支 84/84（另含回测 ref 回归）；Node 测试 main 保持 236、feature 分支保持 440。
+  D36①③ 已被 D37 取代。
 
 ## 3. 第三层：让"计算"有工具可用
 

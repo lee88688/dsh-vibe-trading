@@ -1,0 +1,11 @@
+{
+  "rebalances": [
+    {
+      "date": "2024-01-02",
+      "turnover": 0.5,
+      "entries": [{ "code": "TEST.SH", "weight": 1.0 }],
+      "exits": [],
+      "top_moves": [{ "code": "TEST.SH", "from": 0.0, "to": 1.0, "delta": 1.0 }]
+    }
+  ]
+}

@@ -27,7 +27,7 @@ Vibe-Trading behavior rather than this plugin, it may be forwarded to
 
 In scope:
 
-- the TypeScript plugin (`src/`, `client.js`, `dist/` build inputs),
+- the TypeScript plugin (`src/`, `client/` sources, `dist/` build outputs),
 - the Python worker (`worker/`) and its JSON-RPC bridge,
 - install/activation code, including how `vibe-trading-ai` is resolved and launched,
 - prompt/gate logic that could cause unsafe or misleading output,

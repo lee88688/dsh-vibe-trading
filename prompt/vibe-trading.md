@@ -102,12 +102,13 @@ method — read the document before following its workflow.
 Decide which workflow to use based on the request:
 
 **Backtest** — user wants to create, test, or optimize a trading strategy:
-Follow-up on a backtest already run: its result names the absolute `run_dir`, and a `[prev_run: <id>]` marker in the history (when the session provides one) names the run. Read earlier output with `vt_load_tools("backtest")` then `vt_call("read_run_artifact", {run_dir: <that path>})`. Do not re-run it unless the user asks for different parameters.
+For a follow-up on a backtest already run: the result echoes the `run_dir` (usually absolute — use the returned path verbatim), and a `[prev_run: <id>]` marker in the history (when the session provides one) names the run. Read earlier output with `vt_load_tools("backtest")` then `vt_call("read_run_artifact", {run_dir: <that path>})`; reading the run also lets you declare its artifact values in `report_figures`. Do not re-run it unless the user asks for different parameters.
 1. `vt_load_skill("strategy-generate")` — read the SignalEngine contract
 2. `vt_load_tools("runio")` once, then `vt_call("write_file", {path: "<run_dir>/config.json", content: ...})` — source, codes, dates, parameters. Run directories live outside the DSH workspace, so DSH `write` cannot reach them; the Vibe-Trading `write_file` tool can. If the strategy is expected to produce ≥10 trades, include `"validation": {"monte_carlo": {"n_simulations": 1000}}` in config.json for Monte Carlo testing
 3. `vt_call("write_file", {path: "<run_dir>/code/signal_engine.py", content: ...})` — SignalEngine class
-4. `backtest(run_dir=...)` — it runs and validates the SignalEngine. Use its structured summary, metrics and validation directly. Read `artifacts/metrics.csv` or `vt_call("read_run_artifact", {run_dir: ...})` only for evidence needed by the request that the summary does not contain. Fix implementation errors; a valid negative result is still a completed backtest. Change strategy parameters or run another candidate only when the user requests optimization or comparison.
-5. Post-backtest attribution — run the following layers only when the user requests attribution, robustness analysis or a comprehensive research report. A request to run a backtest ends with its results, validation warnings and limitations; it does not automatically request more analysis. Within a requested attribution report, run each applicable layer below and explain missing inputs without fabricating data. Strategy correctness and SignalEngine compliance always take priority.
+4. Optional chart spec: when the strategy uses indicators, or a drawing or verified derived series would help explain the run, `vt_load_skill("vibe-trading-chart")` and write `<run_dir>/chart_spec.json` with `vt_call("write_file", ...)` — indicators (at most 8), annotations (at most 40) and verified series (at most 3). The skill owns the schema, allowed values and validation; keep the file in sync when the strategy or its indicators change, and omit it when there is nothing to declare. `chart_spec.json` is presentation data only: it does not change the strategy hash and never affects the backtest result.
+5. `backtest(run_dir=...)` — it runs and validates the SignalEngine. Use its structured summary, metrics and validation directly. Read `artifacts/metrics.csv` or `vt_call("read_run_artifact", {run_dir: ...})` only for evidence needed by the request that the summary does not contain. Fix implementation errors; a valid negative result is still a completed backtest. Change strategy parameters or run another candidate only when the user requests optimization or comparison.
+6. Post-backtest attribution — run the following layers only when the user requests attribution, robustness analysis or a comprehensive research report. A request to run a backtest ends with its results, validation warnings and limitations; it does not automatically request more analysis. Within a requested attribution report, run each applicable layer below and explain missing inputs without fabricating data. Strategy correctness and SignalEngine compliance always take priority.
 
      **Strategy routing** — before running layers, classify the strategy (evaluate top-down, first match wins):
      - At-risk (Sharpe ≤ 0.5 or MaxDD ≥ 40%): run Layer 1 + Layer 4, focus on failure diagnosis
@@ -149,7 +150,7 @@ Follow-up on a backtest already run: its result names the absolute `run_dir`, an
      - Logical consistency: layer analyses must not contradict each other
      - Risk disclosure: always identify the strategy's primary risk; never report only positives
 
-6. Do NOT write run_backtest.py. The engine is built-in.
+7. Do NOT write run_backtest.py. The engine is built-in.
 
 **Multi-agent / swarm teams** — not available in this deployment: there are no swarm tools here. Answer as a single research agent; do not claim that a committee, desk, or team produced a report.
 
@@ -265,10 +266,27 @@ Follow-up on a backtest already run: its result names the absolute `run_dir`, an
   or 95% and 99%), EVERY tail-risk figure needs that field ref — a call id or no
   declaration at all cannot say which of them you are quoting, and the figure is
   sent back for correction.
-  A backtest's output (its metrics, weights, trades, p-values, final value) is
-  `observed` with the backtest's run directory as `ref`, e.g. `rp`, or the file
-  you read, e.g. `rp/artifacts/target_positions.csv`; two backtests are two
-  directories, so a comparison names each one (`rp::sharpe`, `ew::sharpe`);
+  A backtest's summary metrics (the `summary.metrics.*` values in the backtest
+  result: `final_value`, `total_return`, `max_drawdown`, `sharpe`, …) are
+  `observed` with the run directory as `ref`: `rp` for the run as a whole, or
+  `rp::sharpe` / `rp::metrics.final_value` for one metric; two backtests are
+  two directories, so a comparison names each one (`rp::sharpe`, `ew::sharpe`).
+  The backtest result's `[tool_call_id: call-xxxxxxxx]` footer is also a valid
+  `ref` for its summary, e.g. `call-xxxxxxxx::summary.metrics.final_value` (or
+  `call-xxxxxxxx::final_value`); if a run-directory ref is not accepted (the
+  issue says the ref names no call/run, or that the result does not contain the
+  value), re-declare with that call-id form.
+  Values from a run's artifacts (weights in `target_positions.csv`, trades,
+  `risk_xray.json` fields such as `var_95`) are `observed` with the artifact as
+  `ref`: e.g. `rp/artifacts/target_positions.csv`, `rp::target_positions.csv`,
+  or `rp::var_95` — read the run with `read_run_artifact` first so its artifact
+  evidence exists in this session. A JSON artifact field (`risk_xray.json`,
+  `run_card.json`) may also be named by the `read_run_artifact` result's own
+  `[tool_call_id: call-yyyyyyyy]` plus the field name (e.g.
+  `call-yyyyyyyy::var_95`); table cells are grounded by the artifact ref.
+  Write the run directory as its name (`rp`), a full path, or a
+  `~`/working-directory-relative path; when a short name or the summary
+  `run_id` matches more than one run, write the full run directory path;
   `derived` — arithmetic on observed values (`note`: the formula; ALL data
   operands, including numerators and denominators, must be observed; `ref`:
   where they came from, e.g. `rp, ew` for a difference between two backtests).

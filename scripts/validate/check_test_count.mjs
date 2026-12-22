@@ -103,6 +103,60 @@ export function listDocFiles(root = ROOT) {
   return [...rootDocs, ...docsDocs].sort((a, b) => a.file.localeCompare(b.file))
 }
 
+/** Summary fields Node's test reporter prints at the end of a run. */
+export const SUITE_SUMMARY_FIELDS = ['tests', 'pass', 'fail', 'cancelled', 'skipped', 'todo']
+
+/**
+ * Parse the summary block node:test prints (spec reporter `ℹ <field> N`, TAP
+ * `# <field> N`). Pure so tests can exercise skipped/todo/cancelled handling
+ * without spawning a suite.
+ *
+ * @param {string} output
+ * @returns {{tests: number|null, pass: number|null, fail: number|null, cancelled: number|null, skipped: number|null, todo: number|null}}
+ */
+export function parseSuiteSummary(output) {
+  const text = String(output ?? '').replace(/\u001b\[[0-9;]*m/g, '')
+  const summary = {}
+  for (const field of SUITE_SUMMARY_FIELDS) {
+    const match = new RegExp(`^\\s*(?:ℹ|#)\\s*${field}\\s+(\\d+)\\s*$`, 'm').exec(text)
+    summary[field] = match ? Number(match[1]) : null
+  }
+  return summary
+}
+
+/**
+ * Decide whether a parsed summary is a clean pass.
+ *
+ * A skipped/todo/cancelled test is not a pass: it hides coverage that the
+ * documented count still claims, so the count gate must reject it just like a
+ * failure. All three summary lines are required so a reporter change cannot
+ * silently disable the guard.
+ *
+ * @param {ReturnType<typeof parseSuiteSummary>} summary
+ * @returns {{ok: boolean, errors: string[], total: number|null}}
+ */
+export function evaluateSuiteSummary(summary) {
+  const errors = []
+  for (const field of ['tests', 'fail']) {
+    if (!Number.isFinite(summary?.[field])) {
+      errors.push(`missing test summary field "ℹ ${field} N"`)
+    }
+  }
+  for (const field of ['skipped', 'todo', 'cancelled']) {
+    const value = summary?.[field]
+    if (!Number.isFinite(value)) {
+      errors.push(`missing test summary field "ℹ ${field} N" (cannot verify no ${field} tests)`)
+    } else if (value > 0) {
+      errors.push(`${value} ${field} test(s); the suite must pass without skipped, todo or cancelled tests`)
+    }
+  }
+  if (Number.isFinite(summary?.fail) && summary.fail > 0) {
+    errors.push(`${summary.fail} test(s) failed`)
+  }
+  const total = Number.isFinite(summary?.tests) ? summary.tests : null
+  return { ok: errors.length === 0, errors, total }
+}
+
 function runSuite() {
   const result = spawnSync(process.execPath, ['tests/run-all.mjs'], {
     cwd: ROOT,
@@ -111,13 +165,13 @@ function runSuite() {
     timeout: 600_000,
   })
   const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`.replace(/\u001b\[[0-9;]*m/g, '')
-  const total = Number(/ℹ\s+tests\s+(\d+)/.exec(output)?.[1] ?? NaN)
-  const failed = Number(/ℹ\s+fail\s+(\d+)/.exec(output)?.[1] ?? NaN)
-  if (result.status !== 0 || !Number.isFinite(total) || !Number.isFinite(failed) || failed > 0) {
+  const verdict = evaluateSuiteSummary(parseSuiteSummary(output))
+  if (result.status !== 0 || !verdict.ok || verdict.total === null) {
+    const reason = verdict.ok ? `exit status ${result.status}` : verdict.errors.join('; ')
     const tail = output.trim().split(/\r?\n/).slice(-25).join('\n')
-    throw new Error(`test run failed (status ${result.status}); last output:\n${tail}`)
+    throw new Error(`test run failed (${reason}); last output:\n${tail}`)
   }
-  return total
+  return verdict.total
 }
 
 function main() {

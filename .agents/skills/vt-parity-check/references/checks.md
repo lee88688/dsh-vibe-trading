@@ -32,6 +32,8 @@
 1. **新增/改名/删除技能**：`scan.py` 的 `SKILL01/03` 会报差异；对新增技能判断：
    - 是否引用新工具（新工具是否在 advertised 集合）？
    - 是否要求本地执行（`pip install` / `python scripts/` / `bash(...)`）？若是，按 bridge 的口径（不执行、转述/交用户）处理。
+   - 注意：仓库 `skills/` 下的**插件自带技能**（当前 `vibe-trading-chart`）是预期额外项，不属于上游技能；
+     `scan.py` 不计入 SKILL01，但若它没出现在 worker `skills/list` 会报 `SKILL01b`。
 2. **加载协议抽查**（升级后必做 2 个）：任选一个长技能，验证 outline → `section` → `offset` 翻页仍工作；重名 section 是否仍报候选。
    命令（真实 worker，只读）：
    ```powershell
@@ -63,7 +65,7 @@
 1. **门禁端到端**（P0 相关）：读 `src/index.ts` 的 `turn-stopping` 路径 + `worker/grounding_adapter.py` 的 `validate`，
    回答：被拒草案是否已经作为 `assistant/message` 提交？失败后 steer 的文案是否仍要求 figures 块？预算耗尽后的披露是否准确？
    展示层：`vibe-state.ts` 折叠披露消息里的 `未核实/已核实/自动豁免` 三组，客户端 `turnTail` 面板渲染；
-   改动披露文本格式时同步 `client.js` 与 `tests/vibe-state.test.mjs`（格式是 load-bearing 的）。
+   改动披露文本格式时同步 `client/**` 与 `tests/vibe-state.test.mjs`（格式是 load-bearing 的）。
    **真机验证（需用户同意，按 AGENTS §6）**：新会话让模型不调 `report_figures` 直接写一个编造数字，看界面是否保留、
    steer 后是否出现 figures 块；纠正文案应已改写为 `report_figures` 口径（`worker/grounding_adapter.py:_adapt_correction_prompt`）。
 2. **交易/执行拒绝**：读 `prompt/bridge.md` 的不可用清单 + 主提示词 Guidelines，确认有"不能下单/不得声称成交"的明文；

@@ -23,6 +23,12 @@
 | hidden | 40 | worker − advertised；0/40 可达，34 个无替代 |
 | 技能 | 89 / 9 类 | 与安装包 `src/skills` 逐项一致（sha1 相同） |
 
+> 注：上表是 2026-11-13（插件 0.2.7）的**历史基线**。D33 之后插件在仓库 `skills/` 自带
+> `vibe-trading-chart` 并注入 VT `SkillsLoader`，当前 worker 报告 **90 份 = 89 上游 + 1 插件**；
+> `scan.py` 把 `skills/` 下的插件技能当作预期额外项（不报 SKILL01，缺失才报 SKILL01b），
+> 因此 `baseline.json` 的 `skillCount: 89` 与当前 `skillCount: 90` 的 BASE01 差异属预期。
+> 版本/工具数等其它数字同样以 0.2.7 当时为准，重新基线化时再整体更新。
+
 ## 关键运行时事实（扫描时用于判断"是否仍成立"）
 
 - 门禁：`verification.enabled=true`、`identityGate/figuresGate=true`、`maxRevisions=2`、`onFailure=disclose`、`ignoreRules` 全开（`~/.vibe-trading/dsh/config.json`）。

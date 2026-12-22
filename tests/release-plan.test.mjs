@@ -164,8 +164,8 @@ test('notes group commits and link the compare range', () => {
 
 test('matchRiskyPaths understands ** globs and exact files', () => {
   assert.deepEqual(
-    matchRiskyPaths(['prompt/vibe-trading.md', 'src/index.ts', 'toolsets.json', 'client.js']),
-    ['prompt/vibe-trading.md', 'toolsets.json', 'client.js'],
+    matchRiskyPaths(['prompt/vibe-trading.md', 'src/index.ts', 'toolsets.json', 'client/index.tsx']),
+    ['prompt/vibe-trading.md', 'toolsets.json', 'client/index.tsx'],
   )
   assert.deepEqual(matchRiskyPaths(['src/index.ts']), [])
 })
