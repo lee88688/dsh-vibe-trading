@@ -43,7 +43,7 @@ pnpm release:plan                         # 预览自动发版的下一个版本
 pnpm hooks:install                        # 安装 commit-msg 钩子（conventional commits + Release-Gate）
 pnpm check:docs                           # 文档相对链接可达
 pnpm check:private                        # 个人内容/本机绝对路径扫描（denylist）
-pnpm check:grounding                      # 84/84
+pnpm check:grounding                      # 104/104
 pnpm check:worker                         # 26/26（需外网；离线时可能少 1 项）
 pnpm capture:surface                      # 更新 scripts/validate/worker-surface.json
 pnpm capture:mcp                          # 从 scripts/env/mcp-tools.json 生成 tracked 的 MCP 快照
@@ -175,6 +175,26 @@ composer 状态芯片（窄屏 ≤560px 只留图标）、模型菜单的 Vibe T
 > `setSessionModeForDriver`，和模型菜单开关共用同一套 `enableSession` / `disableSession` 操作，不经过命令、不写命令记录；
 > 它不读 `vibeTrading` 投影或模式记录；`fork` 会把模式记录随 seed 事件复制给子会话。菜单开关本身按 §3 的 GUI 目视项与
 > 2.4–2.9 验收。`action=command` 仍可发送其他斜杠命令（如 `status`、`permission`），但 `on|off` 已停用。
+
+### 最近真机验收（2026-12-23，D42 P0）
+
+- 原始故障会话 `session-44e00bf0-ba7c-4397-a7fe-d088c10f170e`：同一估值题单轮 8 次 `report_figures`（7 次被拒），
+  问题数 `16→8→7→7→7→5→5→0`，最终通过。
+- 首轮 smoke `session-278dd542-82ac-49fa-b223-0ca7a2a9a329`（新 prompt + 新 adapter worker）：4 次
+  `report_figures`（3 拒 1 过），问题数 `7→7→7→0`；工具错误 0、耗时 127s、最终通过、正文无 figures 块。
+  该轮模型把带币种派生目标放表格裸单元格，上游因多标的（`00696.HK`、`CNYHKD=X`）无法归属报 `no_symbol`；
+  下一轮又误把 ticker `00696.HK` 写进 ref 报 `formula_not_anchored`。据此补 `unattributed_multi_symbol`、
+  `symbol_used_as_ref` 两类诊断及 tool-name ref 解析，再用新 worker 复测。
+- 复测 `session-d3f8b1e4-5cd7-4ddc-9a40-71a4901abc15`（同一题）：3 次 `report_figures`（2 拒 1 过），问题数
+  `13→2→0`，17 次工具调用、0 工具错误、126s；无 figures fence、无 pwsh、suppressed 0；最终回答只列
+  直接 observed 分量与定性测算式（不输出 13.08/13.74 港元目标价），最终门禁通过（无失败面板；最终回答
+  措辞与通过的 draft 略异，`audit-parity` 的 `draft_matches_final` 只是逐字比较，不代表拒绝）。
+- 对照：真机 `report_figures` 8→3 次、拒绝 7→2 次，未达成“1 次即过”；剩余 2 次拒绝是跨币种/表格归属与
+  ref 写法，P0 仍只做只读诊断和提示，未改上游校验；模型最终按诊断删除目标价并定性，未用表头裸值绕过。
+- 信息保留取舍（已记为已知限制，见 `AGENTS.md` §8 与 `number-verification.md`）：复测保留全部 7 个通过
+  校验的基础数字与口径、假设、来源，但没有输出 13.08/13.74/13.04 港元折算结果。P0 会增强这种
+  保守倾向，存在模型过度泛化、少报有用数字的风险；若上游 grounding 无改进则接受该取舍，后续改
+  prompt 时须同时验收通过率与信息保留，不得用表头/无币种伪装追回目标价。
 
 ## 5. 场景矩阵
 

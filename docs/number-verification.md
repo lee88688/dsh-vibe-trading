@@ -96,6 +96,40 @@ symbol 锚定拒绝，引导模型用 `financial_rigor calc`/`quantlib_call` 计
   feature 分支 84/84（另含回测 ref 回归）；Node 测试 main 保持 236、feature 分支保持 440。
   D36①③ 已被 D37 取代。
 
+### 2.1.1 D42 P0：拒绝诊断与根因簇重试（2026-12-23）
+
+真实会话 `session-44e00bf0…` 在单轮 8 次 `report_figures` 中连续 7 次被拒，但原因不是回测 ref
+优化失效：上游 0.1.19 对带币种标记的 observed/derived 只接受 price-kind 锚点，`BASIC_EPS` /
+`trailingEps` / `eps_avg` 等非价格财务指标会被过滤；`not_in_referenced_call` 与
+`formula_not_anchored` 文案只给出通用原因，模型误判为 ref 不精确，继而换 call id、重取数据、
+展开乘法。D42 P0 只做可操作反馈与重试体验，不改校验语义：
+
+- adapter 新增只读 `_rejection_diagnostics`，在 `declare` 反馈、`validate.correction_prompt` 与响应
+  `diagnostics` 中解释根因：非价格 observed 指标带币种标记、非价格指标不是带币种 derived 的锚点、
+  观察值属于另一 symbol、`get_market_data` 不支持行级 JSON 路径、跨币种目标价（derived/proposed）、
+  同币种多标的派生；真实 smoke 还覆盖多标的未归属表格 `unattributed_multi_symbol` 和把 ticker/标的代码误作 ref 的 `symbol_used_as_ref`。诊断不修改 `valid`、issue code/reason 或 suppression，且只引用当前图、声明和
+  账本中匹配的值/字段/调用；诊断异常 fail-safe 为空，展示截断仍计数未展开根因；数值按写入精度
+  核对，公式另有未匹配 operand 时只标“至少一个阻塞原因”并保留通用提示；支持 call id 与 tool-name ref。
+- 重试守卫按根因簇累计而非整组 issue 精确匹配：修掉无关问题或换 call ref/tool name 不重置同簇
+  计数；第 2 次给出停止重试文案、具体必做动作与须删除数字，第 3 次要求停止试探、删除/定性并
+  列出可保留的已通过数字（均拼入模型可见反馈文本），成功声明清空。
+- prompt 与 `report_figures` 描述补清：非价格指标不是带币种 derived 的锚点；直接 observed 的非价格
+  金额按既有规则写原始数值不挂币种，PE×EPS 的带币种目标价/派生金额被拒时删除并定性说明，不得
+  把同一目标伪装成无币种数字或改标 proposed/observed、换 ref、重取数据或展开加法；`get_market_data`
+  用 call id 或 `call_id::close` 而非行级 JSON 路径；FX 分量用 canonical 代码单独列示，跨标的/
+  跨币种合并不给目标价；要求优先按 `补充诊断` 修复。
+- 未做语义放宽：财务字段币种元数据误标（如财报 `BASIC_EPS` 人民币被记成 HKD）、同标的货币性
+  per-share 锚点、`get_market_data` 行级 ref 仍由上游后续设计处理；也不把“伪装成无币种数字”当作
+  正式解法。验证：`check_grounding.py` 104/104（含各类诊断、no_quote/mixed/partial operand、精度
+  不误报、簇计数跨修无关问题/换 ref/tool name、第 3 次升级与保留/删除文本、valid 清空、同币种
+  多标的、两类 smoke 新根因、算术 mismatch 不误诊、fail-safe 与截断），Node 469。
+- **已知取舍（非任务，2026-12-23 记录）**：P0 的提示、补充诊断与重试守卫会把模型推向“删除未核实
+  派生值并定性”，因此可能降低数字回答的完整度，甚至让模型过度泛化地少报数字或省略有用测算。
+  真机复测仍保留基础 observed/count（0.80、0.84、0.49、0.53、14、1.168、9.225）、两种口径公式、
+  假设、来源和 caveat，但没有输出折算后的 13.08/13.74/13.04 港元目标价。当前接受此取舍：上游
+  尚不能安全核实这些派生，不能靠表头/无币种伪装追回数字；若以后优化 prompt，应约束为仅删除
+  被拒派生值、保留其他可核实分量，并同时检查信息保留率，修复根因仍需上游单位/币种/汇率能力。
+
 ## 3. 第三层：让"计算"有工具可用
 
 模型之所以"写代码算"，是因为提示词要求可求值公式 + 有现成计算工具：

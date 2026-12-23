@@ -1,7 +1,7 @@
 # AGENTS.md — dsh-vibe-trading 跨会话交接
 
 > 给后续 session / 其他 agent 的最小必要上下文。先读本文件，再看 [docs/README.md](docs/README.md)（文档索引）；细节都在 `docs/`。
-> 最后更新：2026-12-23（D41：模型菜单开关成为唯一的模式变更入口，`/vibe-trading on|off` 暂时停用并提示改走开关；D40：专用模式记录 `plugin:dsh-vibe-trading/mode`（stateVersion 7），Switch 使用官方共享组件，请求在途时禁用并显示加载状态；测试 469）。上一条 2026-12-19（D39：评审二审，inline code 整行包裹的 `unsourced_symbol_figures` 不再被 code 规则遮蔽，加强 fenced/correction 回归；`check_grounding.py` 84/84，测试 440）。上一条 2026-12-19（D38：补全 D37 suppression 边界，`figure_undeclared` 与点号 `YYYY.MM`；已被 D39 补强）。上一条 2026-12-18（hotfix D37：撤回 D36 的 provenance 收窄与 `calc → observed` 指引，`financial_rigor`/`quantlib_call` 纯计算结果不再入证据账本；已被 D38 补全边界）。上一条 2026-12-18（D36：数字门禁 provenance 收窄 + `report_figures` 可操作反馈 + 跨标的 calc observed 指引；已被 D37 取代）。上一条 2026-12-16（回测图表分支审查修复：回测图表 host/client、文档、校验脚本、打包与 parity 对齐；决策 D30–D34；测试 440）。上一条 2026-12-15（合并 main：DSH 0.3.0-rc.2 适配（plugin-record 桥迁到 `dsh-session-store`、配置 seat 改按 bundle 名/行 key、`engines.dsh` 抬到 `>=0.3.0-rc.2`、Node 范围对齐 `^24.22.3 || >=26.13.1`；决策 D35）+ 客户端 TSX/esbuild 构建（D29）+ 回测图表（D30–D34）；当时测试 303）。上一条 2026-12-09（回测 ref 归一化：run 目录 ref 的 backtest call-id fallback，后续演进为 D34 的 native-first；决策 D34）。
+> 最后更新：2026-12-23（D42 P0：`report_figures` 只读拒绝诊断 + 按根因簇重试守卫，不放宽校验语义；`check_grounding.py` 104/104，测试 469。D41：模型菜单开关成为唯一的模式变更入口，`/vibe-trading on|off` 暂时停用并提示改走开关；D40：专用模式记录 `plugin:dsh-vibe-trading/mode`（stateVersion 7），Switch 使用官方共享组件，请求在途时禁用并显示加载状态；测试 469）。上一条 2026-12-19（D39：评审二审，inline code 整行包裹的 `unsourced_symbol_figures` 不再被 code 规则遮蔽，加强 fenced/correction 回归；`check_grounding.py` 84/84，测试 440）。上一条 2026-12-19（D38：补全 D37 suppression 边界，`figure_undeclared` 与点号 `YYYY.MM`；已被 D39 补强）。上一条 2026-12-18（hotfix D37：撤回 D36 的 provenance 收窄与 `calc → observed` 指引，`financial_rigor`/`quantlib_call` 纯计算结果不再入证据账本；已被 D38 补全边界）。上一条 2026-12-18（D36：数字门禁 provenance 收窄 + `report_figures` 可操作反馈 + 跨标的 calc observed 指引；已被 D37 取代）。上一条 2026-12-16（回测图表分支审查修复：回测图表 host/client、文档、校验脚本、打包与 parity 对齐；决策 D30–D34；测试 440）。上一条 2026-12-15（合并 main：DSH 0.3.0-rc.2 适配（plugin-record 桥迁到 `dsh-session-store`、配置 seat 改按 bundle 名/行 key、`engines.dsh` 抬到 `>=0.3.0-rc.2`、Node 范围对齐 `^24.22.3 || >=26.13.1`；决策 D35）+ 客户端 TSX/esbuild 构建（D29）+ 回测图表（D30–D34）；当时测试 303）。上一条 2026-12-09（回测 ref 归一化：run 目录 ref 的 backtest call-id fallback，后续演进为 D34 的 native-first；决策 D34）。
 > **公开 git 历史从 0.4.0 开始**（0.2.x–0.3.x 是公开前内部迭代；文中“0.2.7 起/0.3.x 起”是行为溯源，不是公开 tag）。
 
 ## 1. 项目是什么
@@ -44,7 +44,7 @@
 | 适配宿主 | DSH **0.3.0-rc.2**（实测/优化基线）；`engines.dsh = ">=0.3.0-rc.2"`（0.5.1 起，`check_manifest.mjs` 校验形态） |
 | 工具面 | worker **127 个工具**（118 registry + 9 virtual）、**9 个工具组**、advertised **≤89**（worker 面 88 + 本地 `report_figures`；本机缺凭据时目录 83）、未暴露 **39**（hidden 25 + DSH 替代 9 + 网关替代 1 + dropped 4）；90 份技能（含插件自带 `vibe-trading-chart`）。名称跟 VT agent 内部 registry 名（`pattern`/`options_pricing`/`options_payoff`），MCP 门面名只做映射；技能写入、shell、后台任务走 DSH 等价物。**逐工具清单见 [docs/tool-surface.md](docs/tool-surface.md)** |
 | 数字门禁 | **默认开启**（D18）；`report_figures` 工具化，正文不出现 figures 块；预算耗尽后默认只出轮末面板（`onFailure: panel`，D25） |
-| 本地基线 | `pnpm verify`（469 测试 + manifest）、`check_pin.mjs` 0 FAIL、`check_worker.py` 26/26（外网离线时可能少 1 项）、`check_grounding.py` 84/84 |
+| 本地基线 | `pnpm verify`（469 测试 + manifest）、`check_pin.mjs` 0 FAIL、`check_worker.py` 26/26（外网离线时可能少 1 项）、`check_grounding.py` 104/104 |
 
 改动历史看 `git log --oneline`；**任务/待办用 GitHub Issues**，本文件不维护任务清单。
 
@@ -185,7 +185,7 @@ pnpm hooks:install                        # commit-msg 钩子（conventional com
 pnpm release:plan                         # 预览自动发版会推出的版本（不发版）
 pnpm check:docs                           # 文档相对链接可达
 pnpm check:private                        # 个人内容/本机绝对路径扫描（denylist）
-pnpm check:grounding                      # 84/84
+pnpm check:grounding                      # 104/104
 pnpm check:worker                         # 26/26（需外网；本机 Yahoo 不可达 → 25/26，唯一 FAIL 是 stderr 告警检查）
 pnpm capture:surface                      # 更新 scripts/validate/worker-surface.json
 pnpm capture:mcp                          # 从 scripts/env/mcp-tools.json 生成 tracked 的 MCP 快照
@@ -231,6 +231,13 @@ node scripts/dev/command-smoke.mjs        # 命令冒烟（不写 profile）
 - 数值密集回答要 2–4 轮 `report_figures` 修正（修复前 12–20 轮；provenance 按上游要求追溯草稿提到
   symbol 的全量 observed 价格来源/币种，D36 的收窄已撤回；`financial_rigor`/`quantlib_call` 输出不是
   observed 证据，跨标的/跨币种汇总只展示 observed 分量或定性）；正文不会出现 figures 块；
+- **P0 的保守取舍（已知限制/风险，非任务，2026-12-23 记录）**：上游无法核实带币种 PE×EPS 或跨币种
+  派生时，prompt、补充诊断与第 3 次重试文案要求删除该目标价/每股金额并改为定性；模型可能进一步
+  过度泛化为少报数字或省略有用的测算。真机复测仍保留 7 个已验证基础数字、两种口径公式、假设、
+  来源和 caveat，但未输出 13.08/13.74/13.04 港元折算结果；这是“宁可不报未核实派生值，也不反复
+  重试/让模型编造”的已接受取舍。若上游不能改进 grounding，则维持此取舍；如只调整 prompt，应限定
+  为仅删除当前被拒的派生值、保留直接 observed 分量/假设/caveat，并同时验收信息保留，不能靠把同一
+  目标改成无币种或表头裸值来追回数字；
 - 门禁面板明细走 `plugin:dsh-vibe-trading/gate` ignorable 插件记录（DSH 实验 API；桥不可用时回退到完整披露文本）；
   记录只在本机会话日志里，模型不可见，正文与前缀缓存不受影响；
 - 模式状态：会话日志里的 `plugin:dsh-vibe-trading/mode { v:1, enabled }`（ignorable 插件记录，沿用 gate 的桥；不进模型上下文，随 resume/fork 携带）；开/关各追加一条，最后一条生效。`vibeTrading` 投影（stateVersion 7，视图带 `requested` 和 `started`）与自动恢复优先读它；只有**没有任何模式记录**的旧会话才回退读 `/vibe-trading on|off` 的 `command/run`（last-wins、首轮后被拒绝的 off 不算）。`/vibe-trading on|off` 命令已暂时停用（只提示改用模型菜单开关，不改变状态）；`/vibe-trading status|init|config` 保留。`startup` 的纯新会话不自动开；**seeded fork 会自动恢复**——DSH 的 `SessionStartSource` 没有 `'fork'`，fork 报 `startup` + `header.isSeeded`，判据是 `shouldRestoreOnCreation()`；`resume`（host 重启/持久化加载）同样恢复；桥不可用时开关报错不翻转；

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import time
@@ -893,10 +894,18 @@ class GroundingAdapter:
         self._suppressions.setdefault(session_id, []).extend(suppressed)
         ok = len(issues) == 0
         repeat = 0
+        diagnostics: list[dict[str, Any]] = []
+        counts: dict[str, int] = {}
         if ok:
             self._declare_failures.pop(session_id, None)
         else:
-            repeat = self._record_declare_failure(session_id, issues)
+            diagnostics = _safe_rejection_diagnostics(
+                ledger, normalized, content, issues
+            )
+            counts = self._record_declare_failure(
+                session_id, _rejection_cluster_keys(issues, diagnostics)
+            )
+            repeat = max(counts.values(), default=1)
         payload: dict[str, Any] = {
             "ok": ok,
             "recorded": submitted,
@@ -908,6 +917,8 @@ class GroundingAdapter:
             "suppressed": suppressed,
             **_gate_details(validation, issues, suppressed, content),
         }
+        if diagnostics:
+            payload["diagnostics"] = _diagnostic_payload(diagnostics)
         if ok:
             payload["text"] = (
                 f"数字声明校验通过（{len(normalized)} 条）"
@@ -915,54 +926,118 @@ class GroundingAdapter:
                 + " 现在把 draft 原文作为最终回答输出，不要输出 figures 代码块。"
             )
         else:
-            payload["text"] = (
+            parts = [
                 f"数字声明校验未通过（{len(issues)} 处问题）：\n"
                 + "\n".join(_feedback_lines(issues))
-                + (
-                    "\n修正提示：\n"
-                    + "\n".join(
-                        "- " + hint
-                        for hint in list(dict.fromkeys(_fix_hint(issue) for issue in issues))[:5]
-                        if hint
-                    )
-                    if any(_fix_hint(issue) for issue in issues)
-                    else ""
+            ]
+            diagnostic_text = _diagnostic_text(diagnostics)
+            if diagnostic_text:
+                parts.append(diagnostic_text)
+            diagnosed = {
+                int(index)
+                for item in diagnostics
+                if item.get("exclusive", True)
+                for index in item.get("issue_indexes", [])
+                if isinstance(index, int)
+            }
+            hints = list(
+                dict.fromkeys(
+                    hint
+                    for index, issue in enumerate(issues)
+                    if index not in diagnosed
+                    for hint in [_fix_hint(issue)]
+                    if hint
                 )
-                + _backtest_ref_hint(issues, ref_index)
-                + "\n修正数字或补充 observed/derived 依据后重新调用 report_figures；不要向用户输出这些数字的版本。"
+            )[:5]
+            if hints:
+                parts.append("修正提示：\n" + "\n".join("- " + hint for hint in hints))
+            backtest_hint = _backtest_ref_hint(issues, ref_index)
+            if backtest_hint:
+                parts.append(backtest_hint.lstrip("\n"))
+            parts.append(
+                "修正数字或补充 observed/derived 依据后重新调用 report_figures；不要向用户输出这些数字的版本。"
             )
+            payload["text"] = "\n".join(parts)
             if repeat >= 2:
                 payload["repeat"] = repeat
                 payload["retry_guard"] = "same_rejection_repeated"
+                payload["retry_guard_stage"] = (
+                    "stop_retrying" if repeat == 2 else "remove_or_qualify"
+                )
                 payload["text"] += (
                     f"\n同一组校验问题已连续出现第 {repeat} 次：不要继续提交同一组声明或只改措辞。"
                     "请按上面的缺失来源/币种/操作数原因补齐正文；不能由本会话 observed 操作数核实的数字，"
                     "请删除或改成定性表述，不得用计算器输出冒充 observed。"
                 )
+                diag_by_cluster = {item["cluster"]: item for item in diagnostics}
+                stalled_actions: list[str] = []
+                for key, count in sorted(
+                    counts.items(), key=lambda item: (-item[1], item[0])
+                ):
+                    if count < 2:
+                        continue
+                    item = diag_by_cluster.get(key)
+                    if item is not None:
+                        stalled_actions.append(f"- [{item['value']}] {item['action']}")
+                if stalled_actions:
+                    payload["text"] += (
+                        "\n仍未修复的根因（必须按下列动作修改，不能只换 ref/重取数据/改措辞）：\n"
+                        + "\n".join(stalled_actions)
+                    )
+                stalled_values = sorted(
+                    {
+                        str(item["value"])
+                        for item in diagnostics
+                        if counts.get(str(item.get("cluster") or ""), 0) >= 2
+                        and str(item.get("value") or "").strip()
+                    }
+                )
+                if stalled_values:
+                    payload["text"] += (
+                        "\n必须删除或改定性的未通过数字："
+                        + "、".join(stalled_values)
+                    )
+                if repeat >= 3:
+                    keep_figures = [
+                        str(item)
+                        for item in (getattr(validation, "passed_figures", ()) or ())
+                    ][:12]
+                    payload["text"] += (
+                        "\n该根因簇已连续失败，停止继续试探：删除仍未通过的数字或改成定性说明，"
+                        "只保留不依赖这些数字且已通过校验的内容；不要换 ref、重取数据、"
+                        "改运算顺序或改标角色。"
+                    )
+                    if keep_figures:
+                        payload["text"] += (
+                            "\n可保留的已通过数字：" + "、".join(keep_figures)
+                        )
         return payload
 
-    def _record_declare_failure(self, session_id: str, issues: Sequence[Mapping[str, Any]]) -> int:
-        signature = json.dumps(
-            sorted(
-                (
-                    {
-                        "code": issue.get("code"),
-                        "value": issue.get("value"),
-                        "reason": issue.get("reason"),
-                        "sources": sorted(str(item) for item in (issue.get("sources") or [])),
-                        "currencies": sorted(str(item) for item in (issue.get("currencies") or [])),
-                    }
-                    for issue in issues
-                ),
-                key=lambda item: json.dumps(item, ensure_ascii=False, sort_keys=True),
-            ),
-            ensure_ascii=False,
-            sort_keys=True,
-        )
+    def _record_declare_failure(
+        self, session_id: str, cluster_keys: Sequence[str]
+    ) -> dict[str, int]:
+        """Count consecutive occurrences of each root-cause cluster.
+
+        The old key was the whole issue list, so fixing an unrelated figure or
+        changing a ref/call id reset the counter even while the same blocker
+        remained. Per-cluster counts keep that blocker in view until it is
+        actually removed or the declaration passes.
+        """
         previous = self._declare_failures.get(session_id)
-        repeat = int(previous.get("count") or 1) + 1 if previous and previous.get("signature") == signature else 1
-        self._declare_failures[session_id] = {"signature": signature, "count": repeat}
-        return repeat
+        previous_clusters = (
+            previous.get("clusters")
+            if isinstance(previous, Mapping)
+            and isinstance(previous.get("clusters"), Mapping)
+            else {}
+        )
+        keys = sorted({str(key) for key in cluster_keys if str(key or "").strip()})
+        if not keys:
+            keys = ["issue:unspecified"]
+        counts: dict[str, int] = {}
+        for key in keys:
+            counts[key] = int(previous_clusters.get(key) or 0) + 1
+        self._declare_failures[session_id] = {"clusters": counts}
+        return counts
 
     def validate(self, params: Mapping[str, Any]) -> dict[str, Any]:
         session_id = str(params.get("session_id") or "").strip()
@@ -972,6 +1047,11 @@ class GroundingAdapter:
         ref_index = self._backtest_refs.get(session_id)
         validation, issues, suppressed, combined, resolved = _validate_declarations(
             ledger, declarations, content, params.get("ignore"), ref_index
+        )
+        diagnostics = (
+            _safe_rejection_diagnostics(ledger, resolved, combined, issues)
+            if issues
+            else []
         )
         if resolved != declarations:
             # The final-answer check may be the first time a run-directory ref is
@@ -1008,6 +1088,9 @@ class GroundingAdapter:
                     + "\n你交给 report_figures 的草稿已经通过校验，但与当前正文不一致；"
                     "最简单的是改回草稿原文（只改文字措辞时也请先重新调用 report_figures）。"
                 )
+            diagnostic_text = _diagnostic_text(diagnostics)
+            if diagnostic_text:
+                correction = (correction or "").rstrip() + "\n" + diagnostic_text
 
         ok = len(issues) == 0
         return {
@@ -1022,6 +1105,11 @@ class GroundingAdapter:
             "declarations": len(resolved),
             "draft_validated": expected is not None,
             "draft_drift": drift,
+            **(
+                {"diagnostics": _diagnostic_payload(diagnostics)}
+                if diagnostics
+                else {}
+            ),
             **({"correction_prompt": correction} if correction else {}),
         }
 
@@ -1205,9 +1293,10 @@ _FIX_HINTS = {
     "citation_not_visible": "cited/derived figures: write the source name in the SAME sentence as the number",
     "not_in_referenced_call": (
         "the ref must name the exact tool call (call_id), tool or backtest output that contains the value; "
-        "artifact values need read_run_artifact / an artifact ref. For a non-price financial-statement amount "
-        "(EPS, revenue, etc.), write the figure without a currency word (`6.35`, not `6.35 元`) so the "
-        "currency-marked price filter does not reject it"
+        "artifact values need read_run_artifact / an artifact ref. If the value exists in the referenced result, "
+        "check the role and presentation before retrying the ref: non-price financial-statement amounts "
+        "(EPS, revenue, etc.) are not quotes and follow the non-price amount rule (raw value, no currency suffix); "
+        "a price/target must not be disguised as a non-price metric"
     ),
     "unknown_call_id": "the ref's left side names no call, tool or run of this session; copy an exact call id or use the run directory (full path when short names collide)",
     "ambiguous_field_ref": "several calls returned that field with different values; name the exact call_id::field",
@@ -1219,9 +1308,15 @@ _FIX_HINTS = {
     "currency_not_surfaced": "name every quote currency listed in the issue in the draft prose (e.g. 人民币/元, 港元, USD)",
     "figure_undeclared": "declare every non-price figure (signed %, ratio, amount, count) that appears in the draft",
     "value_mismatch": "the declared value differs from the tool value; quote the tool value or fix the formula",
-    "formula_not_anchored": "derived notes must contain an arithmetic formula, not a description",
+    "formula_not_anchored": (
+        "check the derived formula's operands and units: every data operand must be observed, "
+        "a chosen multiplier must be a visible count, and non-price fields (EPS/BPS/revenue) are not "
+        "anchors for a currency-marked derived value - remove that target/per-share derived amount "
+        "and state it qualitatively; do not disguise it as an unmarked amount or another role to evade validation"
+    ),
     "no_symbol": "a derived formula must stay within one symbol; for cross-symbol or cross-currency math (A/H premium, FX conversion), report the observed components separately or state the comparison qualitatively — do not relabel a calculator result as observed",
     "operand_not_observed": "every derived operand must be an observed value declared in the list; if data is missing, fetch it, remove the calculation, or state it qualitatively — calculator output is not evidence",
+    "outside_observed_range": "a proposed level must stay inside the same instrument's observed price range or use a same-instrument formula; do not relabel a cross-currency conversion as proposed",
     "unparseable_declaration": "use value | role | note | ref on one line; no markdown table cells inside a line",
     "no_evidence": "this figure has no matching tool result in this session; fetch it or remove the claim",
 }
@@ -1319,3 +1414,933 @@ def _feedback_lines(issues: Sequence[Mapping[str, Any]]) -> list[str]:
     if omitted > 0:
         lines.append(f"- ... 另有 {omitted} 处未展开；请先修复上面列出的问题")
     return lines
+
+
+# -- rejection diagnostics ------------------------------------------------
+#
+# These helpers only explain *why* upstream rejected a declaration. They are
+# read-only: validation, issue code/reason, suppression, and retry accounting
+# for generic issues are not changed. The model-facing text names only the
+# active figure and evidence already implicated by this validation.
+
+_DIAGNOSTIC_LIMIT = 6
+_DIAGNOSTIC_TOLERANCE = 0.005
+_BRACKET_QUOTE_REF_RE = re.compile(
+    r"(?P<call>[A-Za-z0-9_-]+)\s*::\s*(?P<path>[^,;|\s]*\[\d+\][^,;|]*)"
+)
+_DOTTED_INDEX_RE = re.compile(r"(?<=\w)\.(\d+)(?=\.|\[|$)")
+_PLAIN_CALL_RE = re.compile(r"(?<![A-Za-z0-9_-])call-[A-Za-z0-9_-]+")
+# Used only when a plain call-id ref does not name a field. Explicit field
+# refs are matched exactly first; this list just keeps the diagnostic from
+# listing unrelated metrics that happen to carry the same numeric value.
+_NON_PRICE_METRIC_LEAVES = frozenset(
+    {
+        "basic_eps",
+        "diluted_eps",
+        "trailingeps",
+        "forwardeps",
+        "eps_avg",
+        "eps_high",
+        "eps_low",
+        "eps_trend_current",
+        "eps_trend_7d_ago",
+        "eps_trend_30d_ago",
+        "eps_trend_90d_ago",
+        "bps",
+        "dps",
+        "dps_hkd",
+        "dividendpershare",
+    }
+)
+
+
+def _finite_number(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
+def _issue_number(issue: Mapping[str, Any]) -> float | None:
+    raw = str(issue.get("value") or "").strip()
+    if not raw or raw.endswith(("%", "％")):
+        return None
+    raw = raw.replace(",", "").replace("，", "")
+    try:
+        number = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _numbers_close(left: float, right: float) -> bool:
+    return abs(left - right) <= max(abs(right) * _DIAGNOSTIC_TOLERANCE, 1e-9)
+
+
+def _numbers_match_claim(written: Any, number: float, candidate: float) -> bool:
+    """Match an observed/derived claim with its written precision.
+
+    Diagnostics must not say a value "exists" when only a looser relative band
+    happens to match: ``0.941`` is not the observed ``0.94``.
+    """
+    text = str(written or "").strip()
+    if "." in text:
+        decimals = len(text.split(".", 1)[1])
+        tolerance = 0.5 * 10.0 ** (-decimals) + 1e-9
+    else:
+        tolerance = max(abs(number) * _DIAGNOSTIC_TOLERANCE, 1e-9)
+    return abs(number - candidate) <= tolerance
+
+
+def _record_is_price_kind(record: Any) -> bool | None:
+    """Upstream price-kind verdict, or None when unavailable (fail closed)."""
+    try:
+        from src.agent.grounding.evidence import _is_price_kind
+
+        return bool(_is_price_kind(record))
+    except Exception:
+        return None
+
+
+def _ledger_records(ledger: Any) -> list[Any]:
+    try:
+        return list(getattr(ledger, "_evidence", ()) or ())
+    except Exception:
+        return []
+
+
+def _ref_mentions_call(ref: Any, call_id: str) -> bool:
+    if not call_id:
+        return False
+    return (
+        re.search(
+            r"(?<![A-Za-z0-9_-])" + re.escape(call_id) + r"(?![A-Za-z0-9_-])",
+            str(ref or ""),
+        )
+        is not None
+    )
+
+
+def _normalize_field_path(field: str) -> str:
+    return _DOTTED_INDEX_RE.sub(r"[\1]", str(field or "").strip())
+
+
+def _ref_targets(ref: Any) -> tuple[set[str], dict[str, set[str]]]:
+    """Parse ``call::field, call`` refs into calls and optional field scopes."""
+    calls: set[str] = set()
+    fields: dict[str, set[str]] = {}
+    for part in re.split(r"\s*[,;]\s*", str(ref or "")):
+        part = part.strip()
+        if not part:
+            continue
+        if "::" in part:
+            call_id, field = (piece.strip() for piece in part.split("::", 1))
+            if call_id:
+                calls.add(call_id)
+            if call_id and field:
+                fields.setdefault(call_id, set()).add(_normalize_field_path(field))
+            continue
+        calls.add(part)
+    return calls, fields
+
+
+def _record_matches_ref(
+    record: Any, calls: set[str], fields: Mapping[str, set[str]]
+) -> bool:
+    call_id = str(getattr(record, "call_id", "") or "")
+    tool = str(getattr(record, "tool", "") or "")
+    key = call_id if call_id in calls else tool if tool in calls else ""
+    if not key:
+        return False
+    wanted = fields.get(key) or fields.get(tool) or fields.get(call_id)
+    if not wanted:
+        return True
+    record_field = _normalize_field_path(str(getattr(record, "field", "") or ""))
+    return any(
+        record_field == field or record_field.endswith("." + field)
+        for field in wanted
+    )
+
+
+def _referenced_records(records: Sequence[Any], ref: str) -> list[Any]:
+    calls, fields = _ref_targets(ref)
+    if not calls:
+        return []
+    return [
+        record
+        for record in records
+        if str(getattr(record, "status", "") or "") == "observed"
+        and _record_matches_ref(record, calls, fields)
+    ]
+
+
+def _call_records(records: Sequence[Any], ref: str) -> list[Any]:
+    """Observed records of the cited calls, ignoring per-field ref scoping."""
+    calls, _fields = _ref_targets(ref)
+    if not calls:
+        return []
+    return [
+        record
+        for record in records
+        if str(getattr(record, "status", "") or "") == "observed"
+        and (
+            str(getattr(record, "call_id", "") or "") in calls
+            or str(getattr(record, "tool", "") or "") in calls
+        )
+    ]
+
+
+def _field_leaf(field: Any) -> str:
+    return str(field or "").rsplit(".", 1)[-1]
+
+
+def _find_declaration(
+    declarations: Sequence[str], issue: Mapping[str, Any]
+) -> dict[str, Any] | None:
+    wanted = _value_key(issue.get("value"))
+    wanted_role = str(issue.get("role") or "").strip().casefold()
+    source_refs = _issue_source_refs(issue)
+    candidates: list[tuple[int, dict[str, Any]]] = []
+    for line in declarations:
+        columns = _declaration_columns(line)
+        if not columns or _value_key(columns[0]) != wanted:
+            continue
+        role = columns[1].strip().casefold()
+        if wanted_role and role != wanted_role:
+            continue
+        ref = columns[3].strip()
+        score = sum(
+            1
+            for source in source_refs
+            if source and ref and (source in ref or ref in source)
+        )
+        candidates.append(
+            (
+                score,
+                {
+                    "line": line,
+                    "value": columns[0],
+                    "role": role,
+                    "note": columns[2],
+                    "ref": ref,
+                },
+            )
+        )
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: (-item[0], item[1]["line"]))
+    return candidates[0][1]
+
+
+def _parse_content_figures(content: str) -> list[Any]:
+    try:
+        from src.agent.grounding.figures import parse_figures_block, scan_figures
+
+        block = parse_figures_block(content)
+        return list(scan_figures(content, block))
+    except Exception:
+        return []
+
+
+def _match_issue_figure(
+    figures: Sequence[Any],
+    issue: Mapping[str, Any],
+    number: float | None,
+    *,
+    by_span: Mapping[tuple[int, int], Any] | None = None,
+) -> Any | None:
+    if number is None:
+        return None
+    span = issue.get("span")
+    if not isinstance(span, (list, tuple)) or len(span) != 2:
+        return None
+    try:
+        start, end = int(span[0]), int(span[1])
+    except (TypeError, ValueError):
+        return None
+    if by_span is not None:
+        exact = by_span.get((start, end))
+    else:
+        exact = next(
+            (
+                figure
+                for figure in figures
+                if figure.start == start and figure.end == end
+            ),
+            None,
+        )
+    if exact is not None:
+        return exact
+    overlaps = []
+    for figure in figures:
+        overlap = min(end, figure.end) - max(start, figure.start)
+        if overlap > 0 and _numbers_close(float(figure.value), number):
+            overlaps.append((overlap, figure))
+    if not overlaps:
+        return None
+    overlaps.sort(key=lambda item: (-item[0], item[1].start))
+    return overlaps[0][1]
+
+
+def _parse_note_formula(note: str) -> tuple[float, list[float]] | None:
+    try:
+        from src.agent.grounding.policies import _formula_in_note
+
+        evaluated = _formula_in_note(note)
+        if evaluated is None:
+            return None
+        result, operands, _tree = evaluated
+        return float(result), [float(operand) for operand in operands]
+    except Exception:
+        return None
+
+
+def _safe_rejection_diagnostics(
+    ledger: Any,
+    declarations: Sequence[str],
+    content: str,
+    issues: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Diagnostics are optional feedback; never let them break validation."""
+    try:
+        return _rejection_diagnostics(ledger, declarations, content, issues)
+    except Exception:
+        return []
+
+
+def _declared_count_numbers(declarations: Sequence[str]) -> list[float]:
+    numbers: list[float] = []
+    for line in declarations:
+        columns = [part.strip() for part in re.split(r"[|｜]", line)]
+        if len(columns) < 3 or columns[1].casefold() != "count":
+            continue
+        raw = columns[0].strip().replace(",", "").replace("，", "")
+        percent = raw.endswith(("%", "％"))
+        raw = raw.rstrip("%％").strip()
+        try:
+            number = float(raw)
+        except ValueError:
+            continue
+        if percent:
+            number /= 100.0
+        if math.isfinite(number):
+            numbers.append(number)
+    return numbers
+
+
+def _unmatched_formula_operands(
+    operands: Sequence[float],
+    records: Sequence[Any],
+    symbol: str,
+    declarations: Sequence[str],
+) -> list[float]:
+    """Operands with no same-symbol observed value or declared count value."""
+    if not symbol:
+        return list(operands)
+    observed = [
+        abs(value)
+        for record in records
+        if str(getattr(record, "status", "") or "") == "observed"
+        and str(getattr(record, "symbol", "") or "") == symbol
+        for value in [_finite_number(getattr(record, "value", None))]
+        if value is not None
+    ]
+    counts = _declared_count_numbers(declarations)
+    unmatched: list[float] = []
+    for operand in operands:
+        value = abs(float(operand))
+        if value in (0.0, 1.0):
+            continue
+        if any(_numbers_close(value, target) for target in observed):
+            continue
+        if any(_numbers_close(value, target) for target in counts):
+            continue
+        unmatched.append(float(operand))
+    return unmatched
+
+
+def _find_bracket_quote_ref(
+    refs: str, tools_by_call: Mapping[str, set[str]]
+) -> tuple[str, str] | None:
+    for match in _BRACKET_QUOTE_REF_RE.finditer(refs or ""):
+        call_id = match.group("call").strip()
+        path = match.group("path").strip()
+        if "get_market_data" in tools_by_call.get(call_id, set()):
+            return call_id, path
+    return None
+
+
+def _add_diagnostic(
+    found: list[dict[str, Any]],
+    seen: dict[str, dict[str, Any]],
+    *,
+    kind: str,
+    value: Any,
+    cluster: str,
+    message: str,
+    action: str,
+    issue_index: int,
+    exclusive: bool = True,
+) -> None:
+    existing = seen.get(cluster)
+    if existing is not None:
+        existing["issue_indexes"].append(issue_index)
+        return
+    item = {
+        "kind": kind,
+        "value": str(value),
+        "cluster": cluster,
+        "message": message,
+        "action": action,
+        "issue_indexes": [issue_index],
+        "exclusive": bool(exclusive),
+    }
+    seen[cluster] = item
+    found.append(item)
+
+
+def _rejection_diagnostics(
+    ledger: Any,
+    declarations: Sequence[str],
+    content: str,
+    issues: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Explain actionable non-standard rejection causes without changing them.
+
+    The upstream validator reports a single ``numeric_claim_conflict`` for
+    several causes. In particular, a value written beside a currency word is
+    checked against price-kind evidence; an EPS/trailingEps observation then
+    disappears from that scope and the upstream text only says the result
+    "does not contain it". Likewise a valid formula over observed EPS fails
+    ``formula_not_anchored`` because a currency-marked result only accepts
+    price-like anchors. These diagnostics make those causes legible so the
+    model fixes the draft instead of cycling refs, refetching data, or
+    unrolling arithmetic.
+    """
+    if not issues:
+        return []
+    records = _ledger_records(ledger)
+    tools_by_call: dict[str, set[str]] = {}
+    for record in records:
+        call_id = str(getattr(record, "call_id", "") or "")
+        tool = str(getattr(record, "tool", "") or "")
+        if call_id and tool:
+            tools_by_call.setdefault(call_id, set()).add(tool)
+    figures = _parse_content_figures(content)
+    figures_by_span = {
+        (int(figure.start), int(figure.end)): figure for figure in figures
+    }
+    found: list[dict[str, Any]] = []
+    seen: dict[str, dict[str, Any]] = {}
+
+    for index, issue in enumerate(issues):
+        if not isinstance(issue, Mapping):
+            continue
+        value = issue.get("value")
+        if value is None:
+            continue
+        number = _issue_number(issue)
+        declaration = _find_declaration(declarations, issue)
+        role = str(issue.get("role") or (declaration or {}).get("role") or "").casefold()
+        reason = str(issue.get("reason") or "").strip()
+        issue_symbol = str(issue.get("symbol") or "").strip()
+        figure = _match_issue_figure(
+            figures, issue, number, by_span=figures_by_span
+        )
+        source_refs = _issue_source_refs(issue)
+        declared_ref = str((declaration or {}).get("ref") or "")
+        all_refs = " ".join(
+            part
+            for part in [declared_ref, *source_refs]
+            if part
+        )
+        _ref_calls, ref_fields = _ref_targets(declared_ref or " ".join(source_refs))
+
+        # 1) get_market_data is stored as flat columns, not JSON row paths.
+        bracket = _find_bracket_quote_ref(all_refs, tools_by_call)
+        if bracket is not None and reason in {
+            "not_in_referenced_call",
+            "unknown_call_id",
+            "field_ref_needs_call_id",
+        }:
+            call_id, path = bracket
+            _add_diagnostic(
+                found,
+                seen,
+                kind="unsupported_quote_path_ref",
+                value=value,
+                cluster="unsupported_quote_path_ref",
+                message=(
+                    f"`{call_id}` 是 get_market_data，行情证据只按列名（如 `close`）记录，"
+                    f"不支持 `{path}` 这种行级 JSON 路径；所以不是数值不存在。"
+                    f"请改用 `{call_id}` 或 `{call_id}::close` 作 ref，并在正文保留标的、日期、来源；"
+                    "不要自己按原始 JSON 拼路径。"
+                ),
+                action=(
+                    "行情行引用改用该次调用的 call id 或 call_id::close，不要写 SYMBOL[index].field 路径。"
+                ),
+                issue_index=index,
+            )
+            continue
+
+        observed_symbols = sorted(
+            {
+                str(getattr(record, "symbol", "") or "")
+                for record in records
+                if str(getattr(record, "status", "") or "") == "observed"
+                and str(getattr(record, "symbol", "") or "")
+            }
+        )
+        if (
+            reason == "no_symbol"
+            and role in {"derived", "proposed"}
+            and not issue_symbol
+            and len(observed_symbols) >= 2
+        ):
+            symbol_text = "、".join(observed_symbols[:4])
+            _add_diagnostic(
+                found,
+                seen,
+                kind="unattributed_multi_symbol",
+                value=value,
+                cluster=f"unattributed_multi_symbol|{value}",
+                message=(
+                    f"`{value}` 没有绑定到任何标的（常见于只写数字的表格单元格）；本会话同时持有"
+                    f"多个标的的 observed 证据（{symbol_text}），校验器无法把它归到其中任一只。"
+                    "不要把它伪装成无币种金额、只用表头/列名写单位，或给合并结果硬补标的标签；"
+                    "涉及 PE×EPS 的带币种目标价、跨币种折算或跨标的合并金额，请删除该派生/合并结果"
+                    "并改为定性说明，或仅分别列示有来源和币种的直接 observed 分量。"
+                ),
+                action=(
+                    "删除未归属标的的 PE×EPS/跨币种/跨标的合并目标并定性说明；仅分别展示 observed 分量。"
+                    "不要靠表头单位或补标的标签规避；只有直接 observed 的非价格指标才补回标的/call ref。"
+                ),
+                issue_index=index,
+            )
+            continue
+
+        known_calls = set(tools_by_call)
+        known_tools = {
+            tool for tools in tools_by_call.values() for tool in tools
+        }
+        symbol_tokens = sorted(
+            token
+            for token in _ref_calls
+            if token in observed_symbols
+            and token not in known_calls
+            and token not in known_tools
+        )
+        if symbol_tokens and declared_ref and reason in {
+            "formula_not_anchored",
+            "no_evidence",
+            "not_in_referenced_call",
+            "operand_not_observed",
+            "additive_operand_not_observed",
+            "unknown_call_id",
+            "field_ref_needs_call_id",
+        }:
+            symbol_text = "、".join(f"`{token}`" for token in symbol_tokens[:3])
+            _add_diagnostic(
+                found,
+                seen,
+                kind="symbol_used_as_ref",
+                value=value,
+                cluster=f"symbol_used_as_ref|{symbol_text}",
+                message=(
+                    f"声明里的 ref 用了标的代码 {symbol_text}，不是本会话工具的 call id；"
+                    "标的代码不能定位 EPS/行情等 observed 字段，所以不是「再换一个 ref 重试」就能确认。"
+                    "请把直接 observed 项的 ref 改回原始工具的精确 `call_id::field`；"
+                    "但对 PE×EPS 的带币种目标价、跨币种折算或跨标的合并结果，正确动作是删除该目标/合并金额"
+                    "并定性说明，或仅分别展示 observed 分量——不要保留目标价后靠换 ref、重取数据或改标角色重试。"
+                ),
+                action=(
+                    "直接 observed 的非价格指标改回精确 call_id::field；带币种的 PE×EPS/跨币种/跨标的"
+                    "派生目标删除并定性。不要用 symbol 当 ref，不要重取数据或改标角色。"
+                ),
+                issue_index=index,
+            )
+            continue
+
+        if reason == "not_in_referenced_call" or role == "observed":
+            referenced = _referenced_records(records, declared_ref or " ".join(source_refs))
+            matches: list[Any] = []
+            if number is not None:
+                for record in referenced:
+                    record_value = _finite_number(getattr(record, "value", None))
+                    if record_value is not None and _numbers_match_claim(
+                        value, number, record_value
+                    ):
+                        matches.append((abs(record_value - number), record))
+            matches.sort(key=lambda item: item[0])
+            matches = [record for _, record in matches]
+            same_symbol = [
+                record
+                for record in matches
+                if issue_symbol and str(getattr(record, "symbol", "") or "") == issue_symbol
+            ]
+            other_records = [
+                record
+                for record in matches
+                if issue_symbol
+                and str(getattr(record, "symbol", "") or "")
+                and str(getattr(record, "symbol", "") or "") != issue_symbol
+            ]
+
+            if reason == "not_in_referenced_call" and role == "observed":
+                non_price_same = [
+                    record
+                    for record in same_symbol
+                    if _record_is_price_kind(record) is False
+                ]
+                if (
+                    figure is not None
+                    and bool(getattr(figure, "currency", False))
+                    and non_price_same
+                ):
+                    fields = sorted(
+                        {
+                            _field_leaf(getattr(record, "field", ""))
+                            for record in non_price_same
+                        }
+                    )
+                    calls = sorted(
+                        {
+                            str(getattr(record, "call_id", "") or "")
+                            for record in non_price_same
+                            if getattr(record, "call_id", "")
+                        }
+                    )
+                    field_text = "、".join(fields[:3])
+                    call_text = "、".join(f"`{item}`" for item in calls[:2])
+                    _add_diagnostic(
+                        found,
+                        seen,
+                        kind="non_price_metric_with_currency",
+                        value=value,
+                        cluster=(
+                            "non_price_metric_with_currency|"
+                            + "|".join(fields[:3])
+                            + f"|{value}"
+                        ),
+                        message=(
+                            f"`{value}` 在 {call_text} 的 {field_text}（observed）中确实存在，"
+                            "但它是非价格财务指标，不是报价；当前写法把它当成了带币种的报价数字，"
+                            "所以不是 ref 写错。请按非价格金额规则直接写原始数值（不挂币种后缀），"
+                            "币种口径另行说明；不要把它写成 `0.94 港元` 这类报价形式，也不要换 ref、"
+                            "重新取数或改标角色。"
+                        ),
+                        action=(
+                            "按非价格金额规则写原始数值并单独说明币种口径；不要把它写成带币种的报价，也不要换 ref 或重新取数。"
+                        ),
+                        issue_index=index,
+                    )
+                    continue
+                if other_records and not same_symbol:
+                    other_symbols = sorted(
+                        {
+                            str(getattr(record, "symbol", "") or "")
+                            for record in other_records
+                        }
+                    )
+                    chosen = min(
+                        other_records,
+                        key=lambda record: (
+                            abs(
+                                (_finite_number(getattr(record, "value", None)) or 0.0)
+                                - number
+                            )
+                            if number is not None
+                            else 0.0
+                        ),
+                    )
+                    other_text = "、".join(other_symbols[:2])
+                    field_name = _field_leaf(getattr(chosen, "field", ""))
+                    call_id = str(getattr(chosen, "call_id", "") or "")
+                    _add_diagnostic(
+                        found,
+                        seen,
+                        kind="value_belongs_to_other_symbol",
+                        value=value,
+                        cluster=f"value_belongs_to_other_symbol|{other_text}|{value}",
+                        message=(
+                            f"`{value}` 在账本中属于 `{other_text}`（`{call_id}` 的 `{field_name}`），"
+                            f"不属于当前被归到的 `{issue_symbol}`；按 symbol 过滤后自然查不到，"
+                            "不是 ref 写错或数据缺失。若只是单独引用该 observed 分量，请在数字所在句写明规范代码"
+                            f" `{other_text}` 并单独列示；若这是 `{issue_symbol}` 的跨币种目标价折算，"
+                            "当前门禁不支持，请删除该折算值并以原币种口径定性说明。不要重新取数。"
+                        ),
+                        action=(
+                            f"把 `{other_text}` 的 observed 分量从 `{issue_symbol}` 的计算中删除，"
+                            "或单独用规范代码列示；不要重取数据。"
+                        ),
+                        issue_index=index,
+                    )
+                    continue
+
+        formula = _parse_note_formula(
+            str((declaration or {}).get("note") or "")
+        ) if declaration is not None else None
+
+        # 2) Cross-symbol arithmetic (including proposed). Only call it
+        #    cross-currency when the evidence really is FX/different currency;
+        #    same-currency comparisons still need a generic multi-symbol note.
+        if (
+            declaration is not None
+            and role in {"derived", "proposed"}
+            and figure is not None
+            and bool(getattr(figure, "currency", False))
+            and issue_symbol
+            and formula is not None
+        ):
+            cited = _call_records(records, declared_ref)
+            other_records = [
+                record
+                for record in cited
+                if str(getattr(record, "symbol", "") or "")
+                and str(getattr(record, "symbol", "") or "") != issue_symbol
+            ]
+            used_other_records: list[Any] = []
+            _result, formula_operands = formula
+            for record in other_records:
+                record_value = _finite_number(getattr(record, "value", None))
+                if record_value is None:
+                    continue
+                if any(
+                    _numbers_close(abs(record_value), abs(operand))
+                    for operand in formula_operands
+                ):
+                    used_other_records.append(record)
+            cited_symbols = {
+                str(getattr(record, "symbol", "") or "")
+                for record in cited
+                if getattr(record, "symbol", "")
+            }
+            if issue_symbol in cited_symbols and used_other_records:
+                used_other = {
+                    str(getattr(record, "symbol", "") or "")
+                    for record in used_other_records
+                    if getattr(record, "symbol", "")
+                }
+                other_text = "、".join(sorted(used_other)[:2])
+                fx_used = any(
+                    str(getattr(record, "symbol", "") or "").endswith("=X")
+                    or str(getattr(record, "venue", "") or "").casefold() == "forex"
+                    for record in used_other_records
+                )
+                issue_currencies = {
+                    str(getattr(record, "currency", "") or "")
+                    for record in cited
+                    if str(getattr(record, "symbol", "") or "") == issue_symbol
+                    and getattr(record, "currency", "")
+                }
+                other_currencies = {
+                    str(getattr(record, "currency", "") or "")
+                    for record in used_other_records
+                    if getattr(record, "currency", "")
+                }
+                cross_currency = fx_used or bool(
+                    issue_currencies
+                    and other_currencies
+                    and issue_currencies.isdisjoint(other_currencies)
+                )
+                role_text = "proposed" if role == "proposed" else "derived"
+                if cross_currency:
+                    cluster = f"cross_currency_target|{value}"
+                    kind = "cross_currency_target"
+                    if role == "proposed":
+                        rule_text = "改标 `proposed` 也不能绕过观测区间/公式校验"
+                    else:
+                        rule_text = "当前门禁要求 derived 在同一标的、同一币种内锚定"
+                    message = (
+                        f"`{value}` 的 {role_text} 声明把 `{issue_symbol}` 的证据与 "
+                        f"`{other_text}` 的观察值放进同一个跨币种计算；{rule_text}。"
+                        "请删除折算后的港元/外币目标价，仅分别列示 observed 分量并定性说明；"
+                        "不要重取数据，也不要继续换 ref 或改标角色。"
+                    )
+                    action = (
+                        "删除跨币种折算后的目标价，仅分别列示 observed 分量并定性说明；"
+                        "不要换 role/ref 或重取数据。"
+                    )
+                else:
+                    cluster = f"multi_symbol_derived|{value}"
+                    kind = "multi_symbol_derived"
+                    if role == "proposed":
+                        rule_text = "改标 `proposed` 也不能绕过单标的区间/公式校验"
+                    else:
+                        rule_text = "当前门禁要求 derived 在同一标的、同一币种内锚定"
+                    message = (
+                        f"`{value}` 的 {role_text} 声明把 `{issue_symbol}` 的证据与 "
+                        f"`{other_text}` 的观察值放进同一个跨标的计算；{rule_text}。"
+                        "请拆分各自的 observed 分量并定性比较，或删除该合并数字/目标；"
+                        "不要重取数据，也不要继续换 ref 或改标角色。"
+                    )
+                    action = (
+                        "删除跨标的合并数字/目标，拆分 observed 分量并定性比较；"
+                        "不要换 role/ref 或重取数据。"
+                    )
+                _add_diagnostic(
+                    found,
+                    seen,
+                    kind=kind,
+                    value=value,
+                    cluster=cluster,
+                    message=message,
+                    action=action,
+                    issue_index=index,
+                )
+                continue
+
+        # 3) A currency-marked derived figure whose formula uses observed
+        #    non-price metrics (EPS/BPS/eps_avg) as data operands.
+        if (
+            declaration is not None
+            and role == "derived"
+            and reason
+            in {
+                "formula_not_anchored",
+                "no_evidence",
+                "operand_not_observed",
+                "additive_operand_not_observed",
+            }
+            and figure is not None
+            and bool(getattr(figure, "currency", False))
+            and issue_symbol
+            and formula is not None
+            and number is not None
+        ):
+            formula_result, formula_operands = formula
+            if _numbers_match_claim(value, number, formula_result):
+                cited = _referenced_records(records, declared_ref)
+                used_non_price: list[Any] = []
+                for record in cited:
+                    if str(getattr(record, "symbol", "") or "") != issue_symbol:
+                        continue
+                    if _record_is_price_kind(record) is not False:
+                        continue
+                    leaf = _field_leaf(getattr(record, "field", "")).casefold()
+                    call_key = str(getattr(record, "call_id", "") or "")
+                    tool_key = str(getattr(record, "tool", "") or "")
+                    if not (
+                        ref_fields.get(call_key)
+                        or ref_fields.get(tool_key)
+                        or ref_fields.get("")
+                    ) and leaf not in _NON_PRICE_METRIC_LEAVES:
+                        continue
+                    record_value = _finite_number(getattr(record, "value", None))
+                    if record_value is None:
+                        continue
+                    if any(
+                        _numbers_close(abs(record_value), abs(operand))
+                        for operand in formula_operands
+                    ):
+                        used_non_price.append(record)
+                if used_non_price:
+                    fields = sorted(
+                        {
+                            _field_leaf(getattr(record, "field", ""))
+                            for record in used_non_price
+                        }
+                    )
+                    field_text = "、".join(fields[:3])
+                    unmatched = _unmatched_formula_operands(
+                        formula_operands, records, issue_symbol, declarations
+                    )
+                    exclusive = not unmatched
+                    if exclusive:
+                        message = (
+                            f"`{value}` 是带币种标记的 derived，但公式实际使用的 observed 证据"
+                            f"（{field_text}）是非价格财务指标；这些字段不是带币种 derived 结果的锚点，"
+                            "这是本次拒绝的已确认原因（不是 ref 写错）。请删除该带币种的派生目标价/"
+                            "每股金额并改为定性说明，或仅按各自规则分别展示直接 observed 的非价格指标；"
+                            "不要把它改写成无币种数字、改乘法顺序、展开重复加法、换 ref、重取数据或改标 "
+                            "proposed/observed 来让它通过。"
+                        )
+                    else:
+                        unmatched_text = "、".join(
+                            f"{item:g}" for item in unmatched[:3]
+                        )
+                        message = (
+                            f"`{value}` 是带币种标记的 derived，公式使用的 observed 证据"
+                            f"（{field_text}）是非价格财务指标；这些字段不是带币种 derived 结果的锚点，"
+                            "这是至少一个阻塞原因（不是 ref 写错）。此外公式还有未匹配本标的 observed/"
+                            f"count 的操作数（{unmatched_text}），请一并补齐或删除；保守做法是删除该"
+                            "带币种派生目标价/每股金额并改为定性说明，或仅按规则分别展示直接 observed 的"
+                            "非价格指标。不要把它改写成无币种数字、改乘法顺序、展开重复加法、换 ref、"
+                            "重取数据或改标 proposed/observed。"
+                        )
+                    _add_diagnostic(
+                        found,
+                        seen,
+                        kind="derived_from_non_price_metric",
+                        value=value,
+                        cluster=f"derived_from_non_price_metric|{value}",
+                        message=message,
+                        action=(
+                            "删除该带币种的派生目标价/每股金额并改为定性说明，或分别展示直接 observed 的非价格指标；"
+                            "同时补齐/删除未匹配操作数；不要改写成无币种数字、重写算术、换 ref、重取数据或改标角色。"
+                        ),
+                        issue_index=index,
+                        exclusive=exclusive,
+                    )
+                    continue
+
+    return found
+
+
+def _rejection_cluster_keys(
+    issues: Sequence[Mapping[str, Any]], diagnostics: Sequence[Mapping[str, Any]]
+) -> list[str]:
+    keys = [str(item.get("cluster") or "") for item in diagnostics if item.get("cluster")]
+    explained = {
+        int(index)
+        for item in diagnostics
+        if item.get("exclusive", True)
+        for index in item.get("issue_indexes", [])
+        if isinstance(index, int)
+    }
+    for index, issue in enumerate(issues):
+        if index in explained:
+            continue
+        detail = {
+            "code": issue.get("code"),
+            "reason": issue.get("reason"),
+            "value": issue.get("value"),
+            "role": issue.get("role"),
+            "sources": sorted(str(item) for item in (issue.get("sources") or [])),
+            "currencies": sorted(
+                str(item) for item in (issue.get("currencies") or [])
+            ),
+        }
+        keys.append(
+            "issue:"
+            + json.dumps(detail, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        )
+    return list(dict.fromkeys(keys))
+
+
+def _diagnostic_payload(
+    diagnostics: Sequence[Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    return [
+        {
+            "kind": item.get("kind"),
+            "value": item.get("value"),
+            "cluster": item.get("cluster"),
+            "message": item.get("message"),
+            "action": item.get("action"),
+        }
+        for item in diagnostics[:_DIAGNOSTIC_LIMIT]
+    ]
+
+
+def _diagnostic_text(diagnostics: Sequence[Mapping[str, Any]]) -> str:
+    if not diagnostics:
+        return ""
+    lines = [
+        f"- 补充诊断：{item['message']}"
+        for item in diagnostics[:_DIAGNOSTIC_LIMIT]
+    ]
+    hidden = len(diagnostics) - _DIAGNOSTIC_LIMIT
+    if hidden > 0:
+        lines.append(f"- ... 另有 {hidden} 类根因未展开")
+    return "\n补充诊断（只解释失败原因，不改变校验结果）：\n" + "\n".join(lines)

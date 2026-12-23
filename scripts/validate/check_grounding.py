@@ -230,6 +230,14 @@ def _issue_mentions(response: dict, needle: str) -> bool:
     return needle in json.dumps(response.get("issues") or [], ensure_ascii=False)
 
 
+def _diagnostic_kinds(response: dict) -> list[str]:
+    return [
+        str(item.get("kind") or "")
+        for item in (response.get("diagnostics") or [])
+        if isinstance(item, dict)
+    ]
+
+
 def main() -> int:
     print("== grounding gate validation ==")
     started = time.time()
@@ -2022,6 +2030,745 @@ def main() -> int:
             f"first={feedback_lines[0]} last={feedback_lines[-1]}",
         )
 
+        # --- P0: rejection diagnostics + per-cluster retry guard -----------
+        # These checks replay the failure shapes from session-44e00bf0 with
+        # synthetic evidence. Diagnostics explain only; issue codes/reasons and
+        # validity must stay exactly what upstream returned.
+        diag_session = "validate-p0-diagnostics"
+        worker.call(
+            "grounding/create",
+            {
+                "session_id": diag_session,
+                "user_message": "00696.HK 中国民航信息网络按14倍估值算股价",
+            },
+        )
+        worker.call(
+            "grounding/ingest",
+            {
+                "session_id": diag_session,
+                "name": "get_stock_profile",
+                "arguments": {"ticker": "00696.HK", "sections": ["key_stats"]},
+                "result": json.dumps(
+                    {
+                        "ok": True,
+                        "source": "yahoo",
+                        "data": {
+                            "ticker": "00696.HK",
+                            "sections": {
+                                "key_stats": {"trailingEps": 0.94, "forwardEps": 0.84}
+                            },
+                        },
+                    },
+                    ensure_ascii=False,
+                ),
+                "call_id": "call-diag-profile",
+                "success": True,
+            },
+        )
+        _ingest_quote(worker, diag_session, "call-diag-quote", "00696.HK", 9.165, "yahoo", "HKD")
+        _ingest_quote(worker, diag_session, "call-diag-fx", "CNYHKD=X", 1.1684, "yahoo", "HKD")
+        worker.call(
+            "grounding/ingest",
+            {
+                "session_id": diag_session,
+                "name": "get_market_data",
+                "arguments": {"codes": ["00696.HK", "CNYHKD=X"], "source": "yahoo"},
+                "result": json.dumps(
+                    {
+                        "00696.HK": [
+                            {
+                                "trade_date": "2026-12-23T00:00:00",
+                                "open": 9.165,
+                                "high": 9.185,
+                                "low": 9.16,
+                                "close": 9.185,
+                                "volume": 1000,
+                            }
+                        ],
+                        "CNYHKD=X": [
+                            {
+                                "trade_date": "2026-12-23T00:00:00",
+                                "open": 1.1684,
+                                "high": 1.1684,
+                                "low": 1.1684,
+                                "close": 1.1684,
+                                "volume": 0,
+                            }
+                        ],
+                        "_provenance": {
+                            "00696.HK": {"source": "yahoo", "quote_currency": "HKD"},
+                            "CNYHKD=X": {"source": "yahoo", "quote_currency": "HKD"},
+                        },
+                    },
+                    ensure_ascii=False,
+                ),
+                "call_id": "call-diag-both",
+                "success": True,
+            },
+        )
+
+        observed_currency_draft = "00696.HK 的 trailingEps 为 0.94 港元计（雅虎财经）。"
+        observed_currency = worker.call(
+            "grounding/declare",
+            {
+                "session_id": diag_session,
+                "figures": [
+                    "0.94 | observed | trailingEps | call-diag-profile::data.sections.key_stats.trailingEps"
+                ],
+                "draft": observed_currency_draft,
+            },
+        )
+        observed_currency_text = str(observed_currency.get("text") or "")
+        check(
+            "diagnostic explains non-price observed metric with adjacent currency without changing issue",
+            observed_currency.get("ok") is False
+            and _diagnostic_kinds(observed_currency) == ["non_price_metric_with_currency"]
+            and any(
+                issue.get("code") == "numeric_claim_conflict"
+                and issue.get("reason") == "not_in_referenced_call"
+                and str(issue.get("value")) == "0.94"
+                for issue in (observed_currency.get("issues") or [])
+            )
+            and "trailingEps" in observed_currency_text
+            and "确实存在" in observed_currency_text
+            and "非价格财务指标" in observed_currency_text
+            and "不要换 ref" in observed_currency_text,
+            f"kinds={_diagnostic_kinds(observed_currency)} issues={observed_currency.get('issues')}",
+        )
+
+        derived_figures = [
+            "14 | count | 目标市盈率倍数",
+            "0.94 | observed | 雅虎财经 key_stats trailingEps（港元口径） | call-diag-profile::data.sections.key_stats.trailingEps",
+            "13.16 | derived | 14 * 0.94 | call-diag-profile::data.sections.key_stats.trailingEps",
+        ]
+        derived_with_extra_issue_draft = (
+            "目标市盈率倍数：14 倍。00696.HK 对应股价约 13.16 港元；参考数字 7.1234。"
+        )
+        derived_first = worker.call(
+            "grounding/declare",
+            {
+                "session_id": diag_session,
+                "figures": derived_figures,
+                "draft": derived_with_extra_issue_draft,
+            },
+        )
+        derived_draft = "目标市盈率倍数：14 倍。00696.HK 对应股价约 13.16 港元（雅虎财经）。"
+        derived_second = worker.call(
+            "grounding/declare",
+            {
+                "session_id": diag_session,
+                "figures": derived_figures,
+                "draft": derived_draft,
+            },
+        )
+        derived_second_text = str(derived_second.get("text") or "")
+        check(
+            "diagnostic explains formula anchored only to non-price metrics and keeps upstream reason",
+            derived_first.get("ok") is False
+            and _diagnostic_kinds(derived_first) == ["derived_from_non_price_metric"]
+            and any(
+                issue.get("code") == "numeric_claim_conflict"
+                and issue.get("reason") == "formula_not_anchored"
+                and str(issue.get("value")) == "13.16"
+                for issue in (derived_first.get("issues") or [])
+            )
+            and any(
+                str(issue.get("value")) == "7.1234"
+                for issue in (derived_first.get("issues") or [])
+            )
+            and "trailingEps" in str(derived_first.get("text") or "")
+            and "非价格财务指标" in str(derived_first.get("text") or ""),
+            f"kinds={_diagnostic_kinds(derived_first)} issues={derived_first.get('issues')}",
+        )
+        check(
+            "retry guard keeps counting root cluster after unrelated provenance issue is fixed",
+            derived_second.get("ok") is False
+            and not any(
+                str(issue.get("value")) == "7.1234"
+                for issue in (derived_second.get("issues") or [])
+            )
+            and derived_second.get("repeat") == 2
+            and derived_second.get("retry_guard") == "same_rejection_repeated"
+            and derived_second.get("retry_guard_stage") == "stop_retrying"
+            and "仍未修复的根因" in derived_second_text
+            and "删除该带币种的派生目标价/每股金额" in derived_second_text
+            and "不要改写成无币种数字" in derived_second_text
+            and "必须删除或改定性的未通过数字：13.16" in derived_second_text,
+            f"repeat={derived_second.get('repeat')} stage={derived_second.get('retry_guard_stage')} "
+            f"issues={derived_second.get('issues')}",
+        )
+
+        derived_plain_ref_figures = [
+            "14 | count | 目标市盈率倍数",
+            "0.94 | observed | 雅虎财经 key_stats trailingEps（港元口径） | call-diag-profile",
+            "13.16 | derived | 14 * 0.94 | call-diag-profile",
+        ]
+        derived_third = worker.call(
+            "grounding/declare",
+            {
+                "session_id": diag_session,
+                "figures": derived_plain_ref_figures,
+                "draft": derived_draft,
+            },
+        )
+        derived_third_text = str(derived_third.get("text") or "")
+        check(
+            "retry guard cluster survives ref-form changes and escalates on third failure",
+            derived_third.get("ok") is False
+            and derived_third.get("repeat") == 3
+            and derived_third.get("retry_guard_stage") == "remove_or_qualify"
+            and "停止继续试探" in derived_third_text
+            and "删除仍未通过的数字" in derived_third_text,
+            f"repeat={derived_third.get('repeat')} stage={derived_third.get('retry_guard_stage')} "
+            f"text={derived_third_text[-400:]}",
+        )
+
+        derived_final = worker.call(
+            "grounding/validate",
+            {"session_id": diag_session, "content": derived_draft},
+        )
+        derived_final_correction = str(derived_final.get("correction_prompt") or "")
+        check(
+            "final validate carries diagnostic text into correction prompt without changing validity",
+            derived_final.get("valid") is False
+            and _diagnostic_kinds(derived_final) == ["derived_from_non_price_metric"]
+            and any(
+                issue.get("reason") == "formula_not_anchored"
+                for issue in (derived_final.get("issues") or [])
+            )
+            and "补充诊断" in derived_final_correction
+            and "非价格财务指标" in derived_final_correction
+            and "删除该带币种的派生目标价" in derived_final_correction
+            and "不要把它改写成无币种数字" in derived_final_correction,
+            f"valid={derived_final.get('valid')} kinds={_diagnostic_kinds(derived_final)} "
+            f"issues={[i.get('reason') for i in (derived_final.get('issues') or [])]} "
+            f"correction_tail={derived_final_correction[-700:]}",
+        )
+
+        recovered = worker.call(
+            "grounding/declare",
+            {
+                "session_id": diag_session,
+                "figures": [
+                    "0.94 | observed | trailingEps | call-diag-profile::data.sections.key_stats.trailingEps"
+                ],
+                "draft": "00696.HK 的 trailingEps 为 0.94（港元口径，雅虎财经）。",
+            },
+        )
+        derived_again = worker.call(
+            "grounding/declare",
+            {
+                "session_id": diag_session,
+                "figures": derived_figures,
+                "draft": derived_draft,
+            },
+        )
+        check(
+            "valid declaration clears root-cluster retry state",
+            recovered.get("ok") is True
+            and derived_again.get("ok") is False
+            and derived_again.get("repeat", 1) == 1
+            and "retry_guard" not in derived_again,
+            f"recovered={recovered.get('ok')} repeat={derived_again.get('repeat')} "
+            f"guard={derived_again.get('retry_guard')}",
+        )
+
+        other_symbol_draft = "00696.HK 同日汇率为 1.1684（雅虎财经）。"
+        other_symbol = worker.call(
+            "grounding/declare",
+            {
+                "session_id": diag_session,
+                "figures": ["1.1684 | observed | CNYHKD 收盘 | call-diag-both"],
+                "draft": other_symbol_draft,
+            },
+        )
+        other_symbol_text = str(other_symbol.get("text") or "")
+        check(
+            "diagnostic explains observed value attributed to the wrong symbol",
+            other_symbol.get("ok") is False
+            and _diagnostic_kinds(other_symbol) == ["value_belongs_to_other_symbol"]
+            and any(
+                issue.get("reason") == "not_in_referenced_call"
+                and str(issue.get("value")) == "1.1684"
+                for issue in (other_symbol.get("issues") or [])
+            )
+            and "CNYHKD=X" in other_symbol_text
+            and "不属于当前被归到的 `00696.HK`" in other_symbol_text
+            and "不要重新取数" in other_symbol_text,
+            f"kinds={_diagnostic_kinds(other_symbol)} issues={other_symbol.get('issues')}",
+        )
+
+        cross_draft = "目标市盈率倍数：14 倍。00696.HK 目标价约 13.74 港元（雅虎财经）。"
+        cross_currency = worker.call(
+            "grounding/declare",
+            {
+                "session_id": diag_session,
+                "figures": [
+                    "14 | count | 目标市盈率倍数",
+                    "13.74 | proposed | 14 * 0.84 * 1.1684 | call-diag-profile::data.sections.key_stats.forwardEps, call-diag-fx::close",
+                ],
+                "draft": cross_draft,
+            },
+        )
+        cross_text = str(cross_currency.get("text") or "")
+        check(
+            "diagnostic explains cross-currency proposed target and refuses role workaround",
+            cross_currency.get("ok") is False
+            and _diagnostic_kinds(cross_currency) == ["cross_currency_target"]
+            and any(
+                issue.get("reason") == "outside_observed_range"
+                and str(issue.get("value")) == "13.74"
+                for issue in (cross_currency.get("issues") or [])
+            )
+            and "CNYHKD=X" in cross_text
+            and "改标 `proposed` 也不能绕过" in cross_text
+            and "不要重取数据" in cross_text,
+            f"kinds={_diagnostic_kinds(cross_currency)} issues={cross_currency.get('issues')}",
+        )
+
+        cross_derived = worker.call(
+            "grounding/declare",
+            {
+                "session_id": diag_session,
+                "figures": [
+                    "14 | count | 目标市盈率倍数",
+                    "13.74 | derived | 14 * 0.84 * 1.1684 | call-diag-profile::data.sections.key_stats.forwardEps, call-diag-fx::close",
+                ],
+                "draft": cross_draft,
+            },
+        )
+        cross_derived_text = str(cross_derived.get("text") or "")
+        check(
+            "cross-currency derived formula is diagnosed as cross-currency, not as a missing ref",
+            cross_derived.get("ok") is False
+            and _diagnostic_kinds(cross_derived) == ["cross_currency_target"]
+            and "CNYHKD=X" in cross_derived_text
+            and "跨币种" in cross_derived_text
+            and "只保留" not in cross_derived_text
+            and "不要改写成无币种数字" not in cross_derived_text,
+            f"kinds={_diagnostic_kinds(cross_derived)} issues={cross_derived.get('issues')}",
+        )
+
+        path_draft = "00696.HK 收盘价为 9.165 港元（雅虎财经）。"
+        quote_path = worker.call(
+            "grounding/declare",
+            {
+                "session_id": diag_session,
+                "figures": [
+                    "9.165 | observed | 00696.HK 收盘 | call-diag-quote::00696.HK.data[8].close"
+                ],
+                "draft": path_draft,
+            },
+        )
+        quote_path_text = str(quote_path.get("text") or "")
+        check(
+            "diagnostic explains unsupported get_market_data row-level ref",
+            quote_path.get("ok") is False
+            and _diagnostic_kinds(quote_path) == ["unsupported_quote_path_ref"]
+            and any(
+                issue.get("reason") == "not_in_referenced_call"
+                and str(issue.get("value")) == "9.165"
+                for issue in (quote_path.get("issues") or [])
+            )
+            and "get_market_data" in quote_path_text
+            and "call-diag-quote::close" in quote_path_text
+            and "不支持" in quote_path_text,
+            f"kinds={_diagnostic_kinds(quote_path)} issues={quote_path.get('issues')}",
+        )
+
+        mismatch_draft = (
+            "目标市盈率倍数：14 倍。00696.HK 对应每股价值约 13.50（港元口径，雅虎财经）。"
+        )
+        arithmetic_mismatch = worker.call(
+            "grounding/declare",
+            {
+                "session_id": diag_session,
+                "figures": [
+                    "14 | count | 目标市盈率倍数",
+                    "0.94 | observed | 雅虎财经 key_stats trailingEps（港元口径） | call-diag-profile::data.sections.key_stats.trailingEps",
+                    "13.50 | derived | 14 * 0.94 | call-diag-profile::data.sections.key_stats.trailingEps",
+                ],
+                "draft": mismatch_draft,
+            },
+        )
+        check(
+            "diagnostics stay silent on genuine arithmetic mismatch",
+            arithmetic_mismatch.get("ok") is False
+            and not _diagnostic_kinds(arithmetic_mismatch)
+            and any(
+                issue.get("reason") == "derivation_result_mismatch"
+                and str(issue.get("value")) == "13.50"
+                for issue in (arithmetic_mismatch.get("issues") or [])
+            ),
+            f"kinds={_diagnostic_kinds(arithmetic_mismatch)} issues={arithmetic_mismatch.get('issues')}",
+        )
+
+        precision = worker.call(
+            "grounding/declare",
+            {
+                "session_id": diag_session,
+                "figures": [
+                    "0.941 | observed | trailingEps | call-diag-profile::data.sections.key_stats.trailingEps"
+                ],
+                "draft": "00696.HK 的 trailingEps 为 0.941 港元计（雅虎财经）。",
+            },
+        )
+        check(
+            "diagnostic does not claim an observed metric exists when precision differs",
+            precision.get("ok") is False
+            and not _diagnostic_kinds(precision)
+            and any(
+                issue.get("reason") == "not_in_referenced_call"
+                and str(issue.get("value")) == "0.941"
+                for issue in (precision.get("issues") or [])
+            ),
+            f"kinds={_diagnostic_kinds(precision)} issues={precision.get('issues')}",
+        )
+
+        mixed_formula = worker.call(
+            "grounding/declare",
+            {
+                "session_id": diag_session,
+                "figures": [
+                    "8.62 | derived | 9.165 * 0.94 | call-diag-quote, call-diag-profile::data.sections.key_stats.trailingEps"
+                ],
+                "draft": "00696.HK 估值 8.62 港元（雅虎财经）。",
+            },
+        )
+        additive_formula = worker.call(
+            "grounding/declare",
+            {
+                "session_id": diag_session,
+                "figures": [
+                    "10.11 | derived | 9.165 + 0.94 | call-diag-quote, call-diag-profile::data.sections.key_stats.trailingEps"
+                ],
+                "draft": "00696.HK 合计 10.11 港元（雅虎财经）。",
+            },
+        )
+        check(
+            "diagnostic fires for mixed price×EPS and price+EPS rejection reasons",
+            mixed_formula.get("ok") is False
+            and additive_formula.get("ok") is False
+            and _diagnostic_kinds(mixed_formula) == ["derived_from_non_price_metric"]
+            and _diagnostic_kinds(additive_formula) == ["derived_from_non_price_metric"]
+            and any(
+                issue.get("reason") == "operand_not_observed"
+                for issue in (mixed_formula.get("issues") or [])
+            )
+            and any(
+                issue.get("reason") == "additive_operand_not_observed"
+                for issue in (additive_formula.get("issues") or [])
+            ),
+            f"mixed={_diagnostic_kinds(mixed_formula)}/{mixed_formula.get('issues')} "
+            f"additive={_diagnostic_kinds(additive_formula)}/{additive_formula.get('issues')}",
+        )
+
+        partial_formula = worker.call(
+            "grounding/declare",
+            {
+                "session_id": diag_session,
+                "figures": [
+                    "14 | count | 目标市盈率倍数",
+                    "15.37 | derived | 14 * 0.94 * 1.1683 | call-diag-profile::data.sections.key_stats.trailingEps",
+                ],
+                "draft": "目标市盈率倍数：14 倍。00696.HK 对应目标价约 15.37 港元（雅虎财经）。",
+            },
+        )
+        partial_text = str(partial_formula.get("text") or "")
+        check(
+            "mixed formula with an unobserved operand is diagnosed as partial, not exclusive",
+            partial_formula.get("ok") is False
+            and _diagnostic_kinds(partial_formula) == ["derived_from_non_price_metric"]
+            and "至少一个阻塞原因" in partial_text
+            and "1.1683" in partial_text
+            and "已确认原因" not in partial_text
+            and "修正提示" in partial_text,
+            f"kinds={_diagnostic_kinds(partial_formula)} text={partial_text[-600:]}",
+        )
+
+        no_quote_session = "validate-p0-no-quote"
+        worker.call(
+            "grounding/create",
+            {
+                "session_id": no_quote_session,
+                "user_message": "00696.HK 按14倍估值算每股价值",
+            },
+        )
+        worker.call(
+            "grounding/ingest",
+            {
+                "session_id": no_quote_session,
+                "name": "get_stock_profile",
+                "arguments": {"ticker": "00696.HK", "sections": ["key_stats"]},
+                "result": json.dumps(
+                    {
+                        "ok": True,
+                        "source": "yahoo",
+                        "data": {
+                            "ticker": "00696.HK",
+                            "sections": {"key_stats": {"trailingEps": 0.94}},
+                        },
+                    },
+                    ensure_ascii=False,
+                ),
+                "call_id": "call-no-quote-profile",
+                "success": True,
+            },
+        )
+        no_quote = worker.call(
+            "grounding/declare",
+            {
+                "session_id": no_quote_session,
+                "figures": [
+                    "14 | count | 目标市盈率倍数",
+                    "13.16 | derived | 14 * 0.94 | call-no-quote-profile::data.sections.key_stats.trailingEps",
+                ],
+                "draft": "目标市盈率倍数：14 倍。00696.HK 对应目标价约 13.16 港元。",
+            },
+        )
+        check(
+            "non-price anchor diagnostic also fires for no_evidence when no quote exists",
+            no_quote.get("ok") is False
+            and _diagnostic_kinds(no_quote) == ["derived_from_non_price_metric"]
+            and any(
+                issue.get("reason") == "no_evidence"
+                and str(issue.get("value")) == "13.16"
+                for issue in (no_quote.get("issues") or [])
+            )
+            and "不是 ref 写错" in str(no_quote.get("text") or ""),
+            f"kinds={_diagnostic_kinds(no_quote)} issues={no_quote.get('issues')}",
+        )
+
+        alias_session = "validate-p0-tool-ref"
+        worker.call(
+            "grounding/create",
+            {
+                "session_id": alias_session,
+                "user_message": "00696.HK 按14倍估值算股价",
+            },
+        )
+        worker.call(
+            "grounding/ingest",
+            {
+                "session_id": alias_session,
+                "name": "get_stock_profile",
+                "arguments": {"ticker": "00696.HK", "sections": ["key_stats"]},
+                "result": json.dumps(
+                    {
+                        "ok": True,
+                        "source": "yahoo",
+                        "data": {
+                            "ticker": "00696.HK",
+                            "sections": {"key_stats": {"trailingEps": 0.94}},
+                        },
+                    },
+                    ensure_ascii=False,
+                ),
+                "call_id": "call-alias-profile",
+                "success": True,
+            },
+        )
+        _ingest_quote(worker, alias_session, "call-alias-quote", "00696.HK", 9.165, "yahoo", "HKD")
+        alias_call_figures = [
+            "14 | count | 目标市盈率倍数",
+            "0.94 | observed | trailingEps | call-alias-profile::data.sections.key_stats.trailingEps",
+            "13.16 | derived | 14 * 0.94 | call-alias-profile::data.sections.key_stats.trailingEps",
+        ]
+        alias_draft = "目标市盈率倍数：14 倍。00696.HK 对应股价约 13.16 港元（雅虎财经）。"
+        alias_first = worker.call(
+            "grounding/declare",
+            {"session_id": alias_session, "figures": alias_call_figures, "draft": alias_draft},
+        )
+        alias_second = worker.call(
+            "grounding/declare",
+            {"session_id": alias_session, "figures": alias_call_figures, "draft": alias_draft},
+        )
+        alias_tool_figures = [
+            "14 | count | 目标市盈率倍数",
+            "0.94 | observed | trailingEps | get_stock_profile",
+            "13.16 | derived | 14 * 0.94 | get_stock_profile",
+        ]
+        alias_third = worker.call(
+            "grounding/declare",
+            {"session_id": alias_session, "figures": alias_tool_figures, "draft": alias_draft},
+        )
+        check(
+            "diagnostic and cluster survive switching ref from call id to tool name",
+            alias_first.get("ok") is False
+            and _diagnostic_kinds(alias_first) == ["derived_from_non_price_metric"]
+            and alias_second.get("repeat") == 2
+            and alias_third.get("ok") is False
+            and _diagnostic_kinds(alias_third) == ["derived_from_non_price_metric"]
+            and alias_third.get("repeat") == 3
+            and alias_third.get("retry_guard_stage") == "remove_or_qualify"
+            and "补充诊断" in str(alias_third.get("text") or ""),
+            f"first={_diagnostic_kinds(alias_first)} second={alias_second.get('repeat')} "
+            f"third={_diagnostic_kinds(alias_third)}/{alias_third.get('repeat')}/"
+            f"{alias_third.get('retry_guard_stage')}",
+        )
+
+        symbol_ref_session = "validate-p0-symbol-ref"
+        worker.call(
+            "grounding/create",
+            {
+                "session_id": symbol_ref_session,
+                "user_message": "00696.HK 按14倍估值算股价",
+            },
+        )
+        worker.call(
+            "grounding/ingest",
+            {
+                "session_id": symbol_ref_session,
+                "name": "get_stock_profile",
+                "arguments": {"ticker": "00696.HK", "sections": ["key_stats"]},
+                "result": json.dumps(
+                    {
+                        "ok": True,
+                        "source": "yahoo",
+                        "data": {
+                            "ticker": "00696.HK",
+                            "sections": {"key_stats": {"trailingEps": 0.94}},
+                        },
+                    },
+                    ensure_ascii=False,
+                ),
+                "call_id": "call-symbol-profile",
+                "success": True,
+            },
+        )
+        _ingest_quote(worker, symbol_ref_session, "call-symbol-fx", "CNYHKD=X", 1.1684, "yahoo", "HKD")
+        symbol_ref = worker.call(
+            "grounding/declare",
+            {
+                "session_id": symbol_ref_session,
+                "figures": [
+                    "14 | count | 目标市盈率倍数",
+                    "0.94 | observed | trailingEps | call-symbol-profile::data.sections.key_stats.trailingEps",
+                    "13.16 | derived | 14 * 0.94 | 00696.HK",
+                ],
+                "draft": "数据来源：雅虎财经（港元）。00696.HK 的 2025 年 EPS 为 0.94，14 倍对应每股价值约 13.16。",
+            },
+        )
+        symbol_ref_text = str(symbol_ref.get("text") or "")
+        check(
+            "using a ticker symbol as ref is diagnosed as an invalid reference",
+            symbol_ref.get("ok") is False
+            and _diagnostic_kinds(symbol_ref) == ["symbol_used_as_ref"]
+            and "不是本会话工具的 call id" in symbol_ref_text
+            and "删除该目标/合并金额" in symbol_ref_text,
+            f"kinds={_diagnostic_kinds(symbol_ref)} issues={symbol_ref.get('issues')}",
+        )
+
+        from types import SimpleNamespace
+
+        unattributed_ledger = SimpleNamespace(
+            _evidence=[
+                SimpleNamespace(
+                    call_id="call-aapl-quote",
+                    tool="get_market_data",
+                    symbol="AAPL.US",
+                    field="close",
+                    value=200.0,
+                    status="observed",
+                    currency="USD",
+                    source="yahoo",
+                ),
+                SimpleNamespace(
+                    call_id="call-msft-quote",
+                    tool="get_market_data",
+                    symbol="MSFT.US",
+                    field="close",
+                    value=180.0,
+                    status="observed",
+                    currency="USD",
+                    source="yahoo",
+                ),
+            ]
+        )
+        unattributed_diags = grounding_adapter._rejection_diagnostics(
+            unattributed_ledger,
+            ["14 | count | 目标市盈率倍数", "13.16 | derived | 14 * 0.94 | call-aapl-quote"],
+            "AAPL.US 与 MSFT.US 对照。\n\n| 口径 | EPS | 14倍对应每股价值 |\n|---|---|---|\n| 2025年报 | 0.94 | 13.16 |",
+            [
+                {
+                    "code": "numeric_claim_conflict",
+                    "value": "13.16",
+                    "role": "derived",
+                    "symbol": None,
+                    "reason": "no_symbol",
+                }
+            ],
+        )
+        check(
+            "unattributed table target in a multi-symbol session is diagnosed safely",
+            [item.get("kind") for item in unattributed_diags] == ["unattributed_multi_symbol"]
+            and "AAPL.US" in str(unattributed_diags[0].get("message") or "")
+            and "MSFT.US" in str(unattributed_diags[0].get("message") or "")
+            and "删除该派生/合并结果" in str(unattributed_diags[0].get("message") or ""),
+            f"diags={unattributed_diags}",
+        )
+
+        multi_session = "validate-p0-multi-symbol"
+        worker.call(
+            "grounding/create",
+            {
+                "session_id": multi_session,
+                "user_message": "AAPL.US 与 MSFT.US 比价",
+            },
+        )
+        _ingest_quote(worker, multi_session, "call-multi-aapl", "AAPL.US", 100.0, "yahoo", "USD")
+        _ingest_quote(worker, multi_session, "call-multi-msft", "MSFT.US", 98.8, "yahoo", "USD")
+        multi_symbol = worker.call(
+            "grounding/declare",
+            {
+                "session_id": multi_session,
+                "figures": [
+                    "1.20 | derived | 100 - 98.8 | call-multi-aapl, call-multi-msft"
+                ],
+                "draft": "AAPL.US 与可比公司价差约 1.20 美元（雅虎财经）。",
+            },
+        )
+        multi_symbol_text = str(multi_symbol.get("text") or "")
+        check(
+            "same-currency multi-symbol formula is diagnosed as multi-symbol, not cross-currency",
+            multi_symbol.get("ok") is False
+            and _diagnostic_kinds(multi_symbol) == ["multi_symbol_derived"]
+            and "跨标的" in multi_symbol_text
+            and "跨币种" not in multi_symbol_text
+            and "港元/外币目标价" not in multi_symbol_text,
+            f"kinds={_diagnostic_kinds(multi_symbol)} issues={multi_symbol.get('issues')}",
+        )
+
+        original_diagnostics = grounding_adapter._rejection_diagnostics
+        try:
+            def _boom(*_args, **_kwargs):
+                raise RuntimeError("private helper drift")
+
+            grounding_adapter._rejection_diagnostics = _boom
+            safe_diags = grounding_adapter._safe_rejection_diagnostics(
+                None, [], "", [{"code": "numeric_claim_conflict"}]
+            )
+        finally:
+            grounding_adapter._rejection_diagnostics = original_diagnostics
+        eight_diags = [
+            {
+                "kind": "k",
+                "value": str(index),
+                "cluster": f"c{index}",
+                "message": f"message-{index}",
+                "action": "act",
+            }
+            for index in range(8)
+        ]
+        check(
+            "diagnostics are fail-safe and display truncation reports hidden clusters",
+            safe_diags == []
+            and len(grounding_adapter._diagnostic_payload(eight_diags)) == 6
+            and "另有 2 类根因未展开"
+            in grounding_adapter._diagnostic_text(eight_diags),
+            f"safe={safe_diags} payload={len(grounding_adapter._diagnostic_payload(eight_diags))}",
+        )
+
         status = worker.call("grounding/status", {"session_id": session})
         check("status", status.get("ok") is True, f"tools={status.get('tool_results')}")
 
@@ -2033,6 +2780,11 @@ def main() -> int:
             summary_session,
             conflict_session,
             prov_session,
+            diag_session,
+            multi_session,
+            no_quote_session,
+            alias_session,
+            symbol_ref_session,
         ):
             worker.call("grounding/reset", {"session_id": extra_session})
     finally:

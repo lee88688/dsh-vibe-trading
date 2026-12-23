@@ -40,6 +40,10 @@ export function createFiguresTool(grounding: any) {
       'computed results are always derived, never observed, and their operands must be observed in this session. ' +
       'financial_rigor calc and quantlib_call outputs are scratchpad values, not observed evidence. ' +
       'For cross-symbol or cross-currency math, show the observed components separately or state the comparison qualitatively. ' +
+      'For non-price amounts and per-share metrics (EPS, BPS, revenue, ratios), follow the non-price amount rule: raw value without a currency suffix, with the basis stated separately; never present them as currency-marked quotes. ' +
+      'Non-price metrics are not anchors for a currency-marked derived value such as a PE × EPS target price: delete that derived target and state it qualitatively; never disguise it as an unmarked amount or another role (including an unmarked table cell), relabel it proposed/observed, change refs, or unroll arithmetic to retry. ' +
+      'For get_market_data quotes use the call id or call_id::close, never a made-up SYMBOL[index].close JSON path. ' +
+      'If a response includes 补充诊断, act on that specific cause first; it explains the rejection and does not relax validation. ' +
       'Calling again with an empty figures list re-checks a draft against the declarations already recorded. ' +
       'Backtest metrics may use the run directory or the backtest result [tool_call_id] call id as ref. ' +
       'Never print a figures code block in the answer itself.',

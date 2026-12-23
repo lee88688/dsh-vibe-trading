@@ -418,7 +418,10 @@ declared `derived` 且操作数为 observed，跨标的/跨币种只能分项展
 D38 补全 suppression：inline code 的 `figure_undeclared`/数值 claim 仍会校验（fenced code 保留豁免），
 点号日期必须有日才按日期豁免（`YYYY.MM` 不再吞掉小数价格）。D39 进一步覆盖整行 inline code 的
 `unsourced_symbol_figures`，并加强 fenced/correction 测试。上游 `count` 角色及其他纯计算工具尚未
-纳入强制范围。
+纳入强制范围。D42 在 adapter 增加只读拒绝诊断与按根因簇累计的重试守卫（不改 `valid`/issue/
+suppression）：反馈补充非价格指标带币种词、币种标记派生被非价格锚点过滤、跨标的/跨币种目标价、
+观察值归属其他 symbol、`get_market_data` 行级路径等具体原因；同簇第 2 次要求按指定动作修复，
+第 3 次要求删除或改定性，避免换 ref/重取数据空转。校验语义仍由上游 0.1.19 决定，P1 未启用。
 
 ## 8. 技能
 - **目录**：激活时由 `skills/list` 生成静态提示词段落（按类别分组；`skills.mode: "short"` 默认每条首句 ≤100 字符，≈1.8k tok；`full` 5k；`none` 不注入）。

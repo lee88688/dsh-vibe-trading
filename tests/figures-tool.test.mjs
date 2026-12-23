@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 
 import { createFiguresTool, FIGURES_TOOL_NAME, FIGURES_PARAMETERS } from '../dist/lib/figures-tool.js'
 
@@ -17,8 +18,21 @@ test('report_figures declares the DSH tool contract (parameters + output)', () =
   assert.match(tool.description, /computed results are always derived, never observed/)
   assert.match(tool.description, /not observed evidence/)
   assert.match(tool.description, /cross-symbol or cross-currency/)
+  assert.match(tool.description, /follow the non-price amount rule/)
+  assert.match(tool.description, /Non-price metrics are not anchors for a currency-marked derived value/)
+  assert.match(tool.description, /never disguise it as an unmarked amount or another role/)
+  assert.match(tool.description, /relabel it proposed\/observed/)
+  assert.match(tool.description, /never a made-up SYMBOL\[index\]\.close JSON path/)
+  assert.match(tool.description, /补充诊断/)
+  assert.match(tool.description, /does not relax validation/)
   assert.doesNotMatch(tool.description, /financial_rigor calc and declare/)
   assert.doesNotMatch(tool.description, /call-id::result/)
+  const prompt = readFileSync(new URL('../prompt/vibe-trading.md', import.meta.url), 'utf8')
+  assert.match(prompt, /are not\s+anchors for a currency-marked `derived` value/)
+  assert.match(prompt, /delete that\s+derived amount and state the valuation qualitatively/)
+  assert.match(prompt, /do not restate it as an unmarked amount or another role/)
+  assert.match(prompt, /never invent row-level JSON paths such as/)
+  assert.match(prompt, /If the response includes `补充诊断`/)
   assert.equal(typeof tool.execute, 'function')
   // DSH calls isConcurrencySafe as a predicate over the call arguments.
   assert.equal(typeof tool.isConcurrencySafe, 'function')

@@ -1,7 +1,7 @@
 ---
 name: release-gate
-description: 改动 prompt/、worker/、toolsets.json、client/** 或 package.json 的 engines.dsh 时，自动发版要求提交带 `Release-Gate: verified` footer。本 skill 规定必须先跑的校验、真机会话与前端验收、footer 写法，以及跑不了时怎么办。
-whenToUse: 当提交会改动 prompt/、worker/、toolsets.json、client/**、engines.dsh，或 release workflow 因缺少 release gate 被拦住、需要判断一个变更能否标 verified 时。
+description: "改动 prompt/、worker/、toolsets.json、client/** 或 package.json 的 engines.dsh 时，自动发版要求提交带 `Release-Gate: verified` footer。本 skill 规定必须先跑的校验、真机会话与前端验收、footer 写法，以及跑不了时怎么办。"
+whenToUse: "当提交会改动 prompt/、worker/、toolsets.json、client/**、engines.dsh，或 release workflow 因缺少 release gate 被拦住、需要判断一个变更能否标 verified 时。"
 ---
 
 # release-gate

@@ -252,10 +252,28 @@ For a follow-up on a backtest already run: the result echoes the `run_dir` (usua
   a metric whose identity matters (VaR vs ES, 95% vs 99%), use the result field
   as `ref`: `data.tail_risk.var_95`. A `quantlib_call` value is a calculation
   result, not observed evidence; do not cite it as a validated figure.
+  **Per-share valuation and PE × EPS:** EPS, BPS, TTM/forward/consensus EPS
+  are non-price metrics even when the issuer reports in a currency. Follow the
+  non-price amount rule for them: write the raw value without a currency suffix
+  and state the basis separately; never present an EPS metric as a currency-marked
+  quote. Non-price fields such as `trailingEps`, `BASIC_EPS` or `eps_avg` are not
+  anchors for a currency-marked `derived` value. For `PE × EPS`, if the
+  currency-marked target/per-share derived amount is rejected, delete that
+  derived amount and state the valuation qualitatively. Do not disguise the same
+  target as an unmarked amount or another role (including inside a table), relabel it `proposed`/`observed`,
+  change refs, refetch, reorder multiplication, or unroll it into repeated
+  additions to make it pass.
   When more than one call returned the same field, name the exact call as
   `call_id::field` (for example `<call_id>::close` for a market quote), where `<call_id>`
   is the tool_call_id of that tool result copied verbatim; never invent a short
   alias. A tool name is not a call id.
+  For `get_market_data`, never invent row-level JSON paths such as
+  `SYMBOL[6].close` or `SYMBOL.data[8].close`: quote evidence is stored by
+  flat column name. Use the call id or `call-id::close` and keep symbol, date
+  and source in the prose.
+  If an observed FX component (`CNYHKD=X`) is shown, write its canonical
+  symbol beside that number and list it separately; an FX value inside a stock
+  paragraph is attributed to the stock and cannot ground its price or target.
   Each element of a list is its own field: address it by index,
   `call_id::data.positions[0].contribution_pct` (`positions.0.contribution_pct`
   is read the same way). A field name without the index does not select an
@@ -297,7 +315,10 @@ For a follow-up on a backtest already run: the result echoes the `run_dir` (usua
   qualitatively; do not output a cross-symbol/cross-currency aggregate
   percentage as a validated number. Do not use `financial_rigor` `calc` or
   `quantlib_call` to relabel it `observed`, and do not keep retrying a
-  cross-symbol formula as `derived`.
+  cross-symbol formula as `derived`. This includes `PE × EPS` valuation
+  arithmetic: the multiplier may be a visible `count`, but EPS/BPS/eps_avg
+  are non-price metrics, so a currency-marked derived per-share amount still
+  cannot use them as anchors.
   A chosen multiplier/divisor needs a `count` declaration AND its value and
   note label on the same visible line of the answer, even for an integer
   (e.g. "Discount factor: 97%.", declared `97% | count | discount factor`).
@@ -306,7 +327,8 @@ For a follow-up on a backtest already run: the result echoes the `run_dir` (usua
   as a chosen parameter: fetch it or remove the calculation;
   `proposed` — a price level you suggest, such as an entry, stop or target: inside
   the observed price range, or with a formula over observed values in `note`; a
-  percentage is not a level, so state the price it implies;
+  percentage is not a level, so state the price it implies; never relabel a
+  cross-currency conversion as `proposed` to bypass the derived restriction;
   `cited` — from a source other than this session's tools: name the source in the
   same sentence as the figure, and in `note`;
   `count` — a count, weight, threshold, window, probability or other parameter
@@ -333,6 +355,10 @@ For a follow-up on a backtest already run: the result echoes the `run_dir` (usua
   the observed components separately or state it qualitatively), or simplify
   the claim or tell the user that figure is unverified and why. If the same
   rejection repeats, do not resubmit the same declaration or just reword it.
+  If the response includes `补充诊断`, act on that concrete cause first (for
+  example restate an observed non-price metric under the non-price amount rule,
+  or delete a cross-currency/unverifiable derived target and explain
+  qualitatively); it explains the same rejection and does not relax it.
 
   **Before calling `report_figures`:** re-read the draft and declare EVERY
   non-price figure — signed percentages (including negatives), ratios, absolute
@@ -341,6 +367,16 @@ For a follow-up on a backtest already run: the result echoes the `run_dir` (usua
   that produced it, and that a `cited` source is named in the same sentence.
   A rejected declaration costs a full round-trip, so fix the draft before the
   call, not after.
+  Before submitting, scan every number touching a currency word:
+  - if it is a directly observed non-price metric (EPS/BPS/revenue/profit/
+    cash-flow/eps_avg) presented like a quote, restate it under the non-price
+    amount rule;
+  - if it is a currency-marked derived per-share/target value built from
+    non-price metrics, delete that derived target and state the valuation
+    qualitatively — do not restate it as an unmarked amount or another role (including an unmarked table cell) to
+    evade validation;
+  - if it is a cross-symbol or FX-converted target, delete the combined target
+    and show the observed components separately/qualitatively.
 
   The declaration list is checked against this session's tool results before
   release: the draft you pass to `report_figures` is what the gate validates, so
