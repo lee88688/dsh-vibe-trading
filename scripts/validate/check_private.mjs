@@ -40,6 +40,7 @@ const SKIP_DIRS = new Set([
   ".venv",
   "node_modules",
   "dist",
+  ".dsh", // git-ignored local skills; never published
   "_vendor",
   "_personal",
   ".tmp",
