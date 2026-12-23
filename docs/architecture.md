@@ -22,11 +22,11 @@
 DSH（profile 由使用者决定，本机为 web/desktop）
 │
 ├─ 宿主插件 dsh-vibe-trading（Host 进程，无沙箱；TypeScript 源码 src/ → 构建 dist/）
-│   ├─ /vibe-trading 命令（init | on | off | status）
+│   ├─ /vibe-trading 命令（init | status | config）；会话开关在输入框右下角模型菜单
 │   ├─ 初始化：预检 → 建 venv/装包 → 写 config.json（失败交给 agent）
 │   ├─ Host 工具 vibe_trading_setup（agent 可调用：check/create-venv/install/verify/write-config/repair）
 │   ├─ worker 管理：懒启动、保活、崩溃重启、日志
-│   └─ 激活时向当前 agent 作用域注册：工具 + 提示词段落（off 时撤销）
+│   └─ 激活时向当前 agent 作用域注册：工具 + 提示词段落（关闭开关时撤销）
 │
 └─ Python worker（每个 DSH 进程一个，常驻；运行在我们的 venv）
     ├─ build_registry() / SkillsLoader（vibe-trading-ai 内部实现）
@@ -96,13 +96,18 @@ VT 所有 `get_runtime_root()/xxx` 路径因此落在 `dsh/work` 下，和原版
 ### 3.1 客户端半与回测图表
 
 客户端半由 `scripts/dev/build-client.mjs`（esbuild）构建为 `dist/client.js`，平台入口是
-`exports["./client"]`；源码在 `client/`，只允许 require 平台 seed（`react` / `react/jsx-runtime`），
-其余（包括图表库 `lightweight-charts` 及其依赖 `fancy-canvas`）全部打进来。客户端半注册以下贡献
+`exports["./client"]`；源码在 `client/`，只允许 require 平台 seed（`react` / `react/jsx-runtime`）和
+`dsh.client.external` 声明的官方共享模块。模型菜单的 Switch 直接复用 `@deepseek-ai/dsh-client-ui-primitives/client`
+的 `Switch`（与内置智能体团队同一个组件；`dsh.client.inject` 里同时声明 `@deepseek-ai/dsh-client-ui-primitives`
+的加载顺序），轨道/滑块样式与禁用表现由宿主组件负责，插件不再自绘。其余（包括图表库
+`lightweight-charts` 及其依赖 `fancy-canvas`）全部打进来。客户端半注册以下贡献
 （入口 `client/index.tsx`；回测相关由 `client/backtest/register.ts` 的 `registerBacktest` 注册）：
 
 | 表面 | 注册 | 作用 | 源码 |
 |---|---|---|---|
 | `conversation.input.left` | 状态芯片 | 读 `vibeTrading` 投影，显示本会话是否启用 | `client/index.tsx` |
+| `conversation.input.model.options` | Vibe Trading 摘要行 | 模型菜单根页的一行 `Vibe Trading 开启/关闭 ›`（与内置智能体团队同款 slot）；点击打开 `vibe-trading` 详情 pane；子代理会话不显示 | `client/mode.tsx` |
+| `conversation.input.model.pane` | Vibe Trading Switch | key=`vibe-trading`；读同一投影，开/关走 `POST api/vibe-trading.mode`；随时可开启，第一轮后禁用关闭并显示原因；失败 toast，不假装切换 | `client/mode.tsx` |
 | `conversation.chat.turnTail` | 门禁面板（order 20） | 数字门禁未通过的轮末三组折叠面板 | `client/index.tsx` |
 | `conversation.chat.turnTail` | 回测卡片（order 30） | 本轮回测 run 的卡片入口（单 run `回测结果 · <run>`、metrics、非 ok 状态；多 run 可展开/收起），无 run 时返回 null | `client/backtest/register.ts` |
 | `plugins.bundle.config` | 配置表单（bundle 页） | key = bundle 包名（`@monsterlee/dsh-vibe-trading`）；写 profile 行的 volatile 设置 | `client/index.tsx` + `client/constants.ts` |
@@ -111,7 +116,7 @@ VT 所有 `get_runtime_root()/xxx` 路径因此落在 `dsh/work` 下，和原版
 
 **回测链路（不写 VT、不改 VT）**：
 
-1. **探测**：`vibeTrading` 投影（stateVersion 6；v5 checkpoint 作废）折叠 `tool/call` 与其 `tool/result`：
+1. **探测**：`vibeTrading` 投影（stateVersion 7；v6 及更早 checkpoint 作废）折叠 `tool/call` 与其 `tool/result`：
    既识别直接调用 `backtest`（`name === "backtest"`），也识别 `vt_call("backtest", …)`（解析外层
    `arguments` 的 `name` 与内层 `arguments`）；从参数/结果的 `run_dir` 得到 runs 根下的相对 key（保留嵌套
    key，不再截成 basename），从结果 summary 取 codes 与四个指标（容错门禁的 `[tool_call_id: …]` footer
@@ -186,11 +191,30 @@ line/box/point 的 symbol/time/price 并归一化（时间须匹配 bar，价格
 
 ```
 /vibe-trading init      # 初始化（幂等）：预检 → 建 venv/装包 → 校验 → 写 config.json；失败交给 agent
-/vibe-trading on        # 激活当前会话：启动/复用 worker，注册 core 工具 + 网关 + 静态提示词
-/vibe-trading off       # 取消激活：撤销本会话注册（worker 按保活策略保留）
 /vibe-trading status    # 环境/worker/已加载状态/版本
+/vibe-trading config    # profile 设置（get / set）
 ```
 
+- **开关入口（唯一的状态变更入口）**：点击输入框右下角的模型名称（如 `DeepSeek V4.1 Flash group`）打开模型菜单，
+  在「智能体团队协作」下方点 `Vibe Trading 关闭/开启 ›`，打开 `conversation.input.model.options` →
+  `conversation.input.model.pane` 详情面板里的 Switch。开关调用 host 的 `enableSession` / `disableSession`，
+  只 POST `/api/vibe-trading.mode`
+  （`connection.fetch` 精确路由，与回测图表同一条认证/载体通道，`{sessionId, enabled}`），不新增 remote namespace，
+  也不写 command 记录。请求在途时 Switch 保持禁用并在轨道内显示 spinner，说明文字改为正在开启/关闭，
+  成功返回并等到投影更新后才翻转；不会乐观切换。
+- **模式状态**：每个会话的日志里有 `plugin:dsh-vibe-trading/mode { v:1, enabled }`（ignorable 插件记录，沿用
+  `gate-record.ts` 的 `appendPluginRecord` 桥；不进模型上下文，随 resume/fork 携带）。开、关各追加一条，只在最后
+  模式记录与目标不同时写，最后一条生效；`vibeTrading` 投影（stateVersion 7，视图带 `requested` + `started`）与
+  自动恢复优先读它。没有**任何**模式记录的旧会话才回退读 `/vibe-trading on|off` 的 `command/run` 历史
+  （last-wins；首轮后被拒绝的 off 仍忽略）。
+- **命令 on/off 暂时停用**：DSH 对每条被解析的命令都会写可见的 `command/run` + `command/done`，后一次用开关
+  改状态也不会改写旧文案，用户容易把“已关闭”的旧命令结果误当成当前状态。现在 `/vibe-trading on|off` 只返回
+  “请用模型菜单开关”的 error 提示、不改变模式（也不写模式记录）；`/vibe-trading status|init|config` 保留。
+  旧会话的命令记录仅为兼容恢复读取。测试驱动插件用 `setSessionModeForDriver` 调同一个 host switch 操作，
+  不写命令记录。
+- **行为与原来一致**：开启随时可用（包括对话中途；从下一步生效，工具/提示词变化会带来一次缓存 miss，且 DSH 会把
+  新增的提示词段记为 `system/message`）；关闭仍只允许在会话第一轮前。开始对话后菜单开关保持开启并禁用，host 同样
+拒绝通过路由关闭。chip、菜单行、面板与自动恢复始终读同一份状态。
 - 命令结果只显示在 UI，不进模型历史；长任务不在 handler 里做（安装放后台 + `init-report.json`）。
 - 激活是**每会话**的（`agent.ctx` 作用域），互不影响；未激活的会话看不到任何 VT 内容。
 - 激活时若会话已在对话中：工具定义块变化一次（一次缓存 miss），之后恒定。建议会话开始就激活。
@@ -221,11 +245,11 @@ line/box/point 的 symbol/time/price 并归一化（时间须匹配 bar，价格
 包版本：插件内置 **`PINNED_VERSION = 0.1.19`**（`src/lib/config.ts`，单一事实源）与 `DEFAULT_VERIFIED_VERSIONS`。
 - 安装 spec：默认 `vibe-trading-ai==0.1.19`；显式 `mode=latest`（`/vibe-trading init --latest` 或
   `vibe_trading_setup(action=install, mode=latest)`）才用 `>=minimumVersion`。
-- `DEFAULT_MINIMUM_VERSION` 与 pin 对齐：`on` 每次校验 floor；低于 floor → 拒绝激活并提示 init。
+- `DEFAULT_MINIMUM_VERSION` 与 pin 对齐：每次从菜单开关激活都校验 floor；低于 floor → 拒绝激活并提示 init。
 - 安装/激活返回 `{verified, pinnedVersion, verifiedVersions}`；`config.package` 记录 `mode/pinnedVersion/verified`，
   `status` 显示「策略 + 已验证/未验证」，未验证只告警不阻断。
 - 工具面自检：激活时把 worker 实时 `tools/list` 与 `toolsets.json` 快照比对（`src/lib/surface.ts`），
-  缺失目录工具 → `on`/`status` 报"工具面漂移"。
+  缺失目录工具 → 激活/`status` 报"工具面漂移"。
 - 本地一致性：`scripts/validate/check_pin.mjs`（无子进程）校验 `PINNED_VERSION` ↔ `pyproject.toml`/`uv.lock` ↔
   `_vendor/Vibe-Trading` tag ↔ 运行时 venv；升级流程见 skill `vt-version-pin`。
 
@@ -283,11 +307,11 @@ line/box/point 的 symbol/time/price 并归一化（时间须匹配 bar，价格
 `concurrency`/`reportSuppressed` 从未有消费方，已删除）；`effectiveConfig` 不再补这些默认段。
 
 `config.package.verified` 只是上一次安装的记录，验证结论始终以插件内置 `DEFAULT_VERIFIED_VERSIONS`
-与实时版本探测为准；`init` 快路径不改写安装事实，`status`/`on` 用实时探测计算展示。
+与实时版本探测为准；`init` 快路径不改写安装事实，`status` 和每次激活用实时探测计算展示。
 
 ## 6. Worker
 
-- **进程模型**：每个 DSH 进程一个，首次 `on` 懒启动；空闲 30 分钟退出（可配）。
+- **进程模型**：每个 DSH 进程一个，首次从模型菜单开关开启时懒启动；空闲 30 分钟退出（可配）。
 - **启动**：`<venv python> <worker.py> --cwd <work>`，env 见上；目标启动 4s 左右（避开 langchain import）。
 - **协议**：newline JSON-RPC，stdout 只有 JSON 行，日志走 stderr（重定向到 `logs/worker.log`）。
 
@@ -471,20 +495,23 @@ src/
 │  ├─ worker.ts          # Python worker 进程 + JSON-RPC 客户端 + full_path 透传
 │  ├─ gateway.ts         # vt_load_tools / vt_call / vt_list_skills / vt_load_skill
 │  ├─ activate.ts        # 每会话注册/撤销（agent.ctx 作用域）
-│  ├─ activation-intent.ts # 自动恢复：从会话日志折叠 /vibe-trading on|off 意图
+│  ├─ activation-intent.ts # 自动恢复：从会话日志读取模式记录（旧会话回退 command/run 意图）
+│  ├─ session-mode.ts    # 模式记录 plugin:dsh-vibe-trading/mode：解析/最后一条生效/旧命令兼容/追加
+│  ├─ mode-route.ts      # 模型菜单开关 host 入口：POST /api/vibe-trading.mode + 参数/会话校验
 │  ├─ prompt.ts          # 提示词组装（纯函数）
 │  ├─ figures-tool.ts    # report_figures：声明 + draft 提前校验（DSH 适配）
 │  ├─ verify.ts          # 数字核实门禁（identity / figures / 修正 / 兜底）
-│  ├─ vibe-state.ts      # 会话投影 vibeTrading（激活状态 + 回测卡片数据，stateVersion 6）
-│  ├─ gate-record.ts     # 门禁面板的 ignorable 插件记录桥（dsh-session-store → dsh-session）
+│  ├─ vibe-state.ts      # 会话投影 vibeTrading（模式状态/started + 回测卡片数据，stateVersion 7）
+│  ├─ gate-record.ts     # 通用 ignorable 插件记录桥（dsh-session-store → dsh-session）；gate/mode 共用
 │  ├─ surface.ts         # 激活时比对实时工具面与 toolsets.json 快照
 │  ├─ tool-output.ts     # 工具结果文本格式化/截断提示
 │  └─ chart/             # 回测图表 host 侧：run key/产物解析/时间归一化/指标推断/chart_spec/route
 └─ types 内联在各模块
 
 client/                  # 客户端半源码（TSX）；esbuild 打包为 dist/client.js
-├─ index.tsx             # 入口：状态芯片 / turnTail 门禁面板 / 双 config seat 表单
-├─ constants.ts          # PLUGIN_ID / CONFIG_ENTRY_ID / 投影 key / tab id
+├─ index.tsx             # 入口：状态芯片 / turnTail 门禁面板 / 双 config seat 表单 / 回测图表
+├─ mode.tsx              # 模型菜单：摘要行 + 详情 Switch（conversation.input.model.options / .pane）
+├─ constants.ts          # PLUGIN_ID / CONFIG_ENTRY_ID / 投影 key / mode 路由 / tab id
 ├─ host.d.ts             # 宿主客户端边界类型
 └─ backtest/             # 回测卡片、右栏 tab、payload 校验、图表/标注/回撤带/样式
 
@@ -502,9 +529,9 @@ tests/*.test.mjs         # node:test，import dist/；fixtures/chart-* 为图表
 
 | 场景 | 行为 |
 |---|---|
-| 未初始化就 `on` | 明确报错 + 提示 `/vibe-trading init` |
+| 未初始化就在模型菜单开启 | 开关操作报错（toast）+ 提示 `/vibe-trading init` |
 | 预检失败 | 写报告 → `agent.followup` 交当前会话 agent（经 Host 工具修复） |
-| worker 启动失败 | `on` 返回错误 + 日志路径；不注册任何工具 |
+| worker 启动失败 | 开关操作返回错误 + 日志路径；不注册任何工具 |
 | worker 崩溃 | 当前调用错误 + 自动重启一次；失败则提示 init/status |
 | 工具参数错误 | VT 错误信封 + `error.data` 提示 |
 | 结果过大 | 头部 + `full_path` + 提示用 `vt_call("read_file")` 读全文 |
@@ -512,7 +539,7 @@ tests/*.test.mjs         # node:test，import dist/；fixtures/chart-* 为图表
 
 ## 13. 边界与已知限制
 
-- **`off` 只在会话开始对话前可用**：已产生工具调用的会话不允许撤销（历史里的调用会变成 `unknown tool`，且作废前缀缓存）。
+- **关闭开关只在会话开始对话前可用**：已产生工具调用的会话不允许撤销（历史里的调用会变成 `unknown tool`，且作废前缀缓存）。
 - **热重载/升级会 dispose 活跃会话的会话级工具**：尽量在 turn 之间更新；进行中的 turn 可能被打断。
 - **DSH 不能改写已提交的 assistant 消息**：门禁不通过时只能纠正/披露，不能遮蔽正文（展示层见 [`number-verification.md`](number-verification.md)）。
 - **第三方命令显示面受限**（DSH ≤ 0.3.0-rc.2）：`/vibe-trading` 在 `/` 菜单没有图标、标题/描述不随语言切换，且只在裸 token 时执行。
@@ -524,7 +551,7 @@ tests/*.test.mjs         # node:test，import dist/；fixtures/chart-* 为图表
 - **宿主版本下限**：`package.json` 的 `engines.dsh = ">=0.3.0-rc.2"` 由 DSH 在 profile 加载时判定（`includePrerelease`，
 单一下限，不随宿主小版本调整）；不满足时本 bundle 被跳过而不是半载入（D24 语义；当前下限见 D35）。
   `engines.node` 与宿主对齐为 `^24.22.3 || >=26.13.1`。
-- 未验证版本（`--latest`）可运行但 `status`/`on` 告警；激活时对比 `tools/list` 与 `toolsets.json` 快照报“工具面漂移”。
+- 未验证版本（`--latest`）可运行但 `status`/激活时告警；激活时对比 `tools/list` 与 `toolsets.json` 快照报“工具面漂移”。
 
 ## 14. 文档地图
 

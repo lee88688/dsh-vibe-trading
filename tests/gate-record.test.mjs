@@ -294,5 +294,5 @@ test('appendGateRecord degrades when the host entry is not a usable path', () =>
   assert.equal(result.status, 0, result.stderr)
   const parsed = JSON.parse(result.stdout.trim().split(/\r?\n/).pop())
   assert.equal(parsed.ok, false)
-  assert.match(parsed.lines.join('\n'), /gate record bridge unavailable/)
+  assert.match(parsed.lines.join('\n'), /plugin record bridge unavailable/)
 })

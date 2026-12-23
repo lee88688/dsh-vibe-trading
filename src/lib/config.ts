@@ -25,7 +25,7 @@ export const PINNED_VERSION = '0.1.19'
 export const DEFAULT_VERIFIED_VERSIONS = [PINNED_VERSION]
 
 /**
- * Floor enforced by `/vibe-trading on` and preflight. It equals the pin so an
+ * Floor enforced by model-menu switch activation and preflight. It equals the pin so an
  * environment older than the validated surface is refused, not silently used.
  */
 export const DEFAULT_MINIMUM_VERSION = PINNED_VERSION

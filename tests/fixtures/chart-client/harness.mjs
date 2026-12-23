@@ -384,6 +384,29 @@ export function loadClient({ fetch: fetchImpl, document: providedDocument, Mutat
   const modules = new Map([
     ['react', react],
     ['react/jsx-runtime', jsxRuntime],
+    [
+      '@deepseek-ai/dsh-client-ui-primitives/client',
+      {
+        // Public contract of the shared host Switch (the mode pane renders it
+        // alongside the chart components but these tests never open that pane).
+        Switch: ({ checked, onChange, label, disabled, title, className, describedBy }) =>
+          react.createElement(
+            'button',
+            {
+              type: 'button',
+              role: 'switch',
+              'aria-checked': checked,
+              'aria-label': label,
+              'aria-describedby': describedBy,
+              title,
+              disabled,
+              className,
+              onClick: () => onChange(!checked),
+            },
+            react.createElement('span', { className: 'switch-thumb' }),
+          ),
+      },
+    ],
   ])
   const plugin = registration.factory((specifier) => {
     const found = modules.get(specifier)

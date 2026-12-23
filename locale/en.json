@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Vibe Trading",
-    "description": "Run Vibe-Trading's finance research tools and skills inside DSH sessions (activate with /vibe-trading on). Research only; no trade execution.",
+    "description": "Run Vibe-Trading's finance research tools and skills inside DSH sessions. To enable: click the model name at the composer's bottom-right → Vibe Trading switch in the model menu. Research only; no trade execution.",
     "detail": "plugin-page.en.md"
   }
 }

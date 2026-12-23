@@ -5,7 +5,7 @@
  * (`window.__ModuleLoader__.load({ id, factory })`). It must not be imported by
  * the host half.
  *
- * Three additions, all read-only over the host projection `vibeTrading`:
+ * Additions, all read-only over the host projection `vibeTrading`:
  *
  * 1. A compact "Vibe Trading" indicator in the composer tool row, right after
  *    the permission control (off — secondary label; on — success-green glyph).
@@ -18,6 +18,8 @@
  * 3. A backtest link block in the same turnTail slot (order 30) plus a resource
  *    tab on the official right Sidebar: the link opens a K-line/weight/equity/
  *    drawdown chart for a run surfaced by that turn. See `backtest/`.
+ * 4. A Vibe Trading summary row + switch pane in the model menu, using the same
+ *    official slots as the built-in agent-team switch. See `mode.tsx`.
  *
  * Projection values are folded from the durable session log, so both follow
  * Session switching and page reloads.
@@ -36,6 +38,7 @@ import React from 'react'
 
 import { CONFIG_ENTRY_ID, CONFIG_ROW_SLOT_KEY, PLUGIN_ID, PROJECTION_KEY } from './constants'
 import { registerBacktest } from './backtest/register'
+import { registerModeMenu } from './mode'
 
 const h = React.createElement
 
@@ -227,6 +230,136 @@ const STATUS_CSS = `
     .dvt-gate__table th:first-child,
     .dvt-gate__table th:last-child {
       width: auto;
+    }
+  }
+
+  /* Model-menu Vibe Trading switch: mirrors the host's shipped agent-team
+     summary row and detail pane so both entries sit together. */
+  .dvt-mode-summary {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    box-sizing: border-box;
+    width: 100%;
+    height: 34px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: var(--dsw-radius-md);
+    background: transparent;
+    color: var(--dsw-alias-label-primary);
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 400;
+    line-height: 20px;
+    text-align: start;
+    cursor: pointer;
+  }
+  .dvt-mode-summary:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  .dvt-mode-summary:focus-visible {
+    outline: none;
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+  .dvt-mode-summary__label {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .dvt-mode-summary__state,
+  .dvt-mode-chevron {
+    flex: none;
+    color: var(--dsw-alias-label-tertiary);
+  }
+  .dvt-mode-chevron {
+    width: 12px;
+    height: 12px;
+  }
+  .dvt-mode-pane {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .dvt-mode-row {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    min-height: 34px;
+    padding: 0 8px;
+    border-radius: var(--dsw-radius-md);
+    color: var(--dsw-alias-label-primary);
+    font-size: 13px;
+    line-height: 20px;
+  }
+  .dvt-mode-label {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .dvt-mode-description {
+    margin: 0;
+    padding: 4px 8px;
+    color: var(--dsw-alias-label-secondary);
+    font-size: 12px;
+    line-height: 18px;
+    overflow-wrap: anywhere;
+  }
+  /* The switch owns the whole row's pointer target. */
+  .dvt-mode-row .dvt-mode-switch {
+    position: static;
+    flex: none;
+  }
+  .dvt-mode-switch::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: var(--dsw-radius-md);
+  }
+  /* A request is in flight: keep the official Switch disabled, hide its thumb
+     and draw a spinner centered in the 36x20 track (the static switch lets
+     this pseudo-element position against the row's padding box). */
+  .dvt-mode-row .dvt-mode-switch--pending[aria-checked] {
+    opacity: 1;
+    background: var(--dsw-alias-border-l3);
+    cursor: progress;
+  }
+  .dvt-mode-switch--pending > span {
+    visibility: hidden;
+  }
+  .dvt-mode-switch--pending::before {
+    content: '';
+    position: absolute;
+    top: 50%;
+    right: 19px;
+    box-sizing: border-box;
+    width: 14px;
+    height: 14px;
+    margin-top: -7px;
+    border: 2px solid var(--dsw-alias-border-l2);
+    border-top-color: var(--dsw-alias-label-secondary);
+    border-radius: 50%;
+    corner-shape: round;
+    pointer-events: none;
+    animation: dvt-mode-spin 0.8s linear infinite;
+  }
+  @keyframes dvt-mode-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .dvt-mode-switch--pending::before {
+      animation-duration: 1.6s;
+    }
+  }
+  @media (hover: hover) {
+    .dvt-mode-summary:not(:disabled):hover,
+    .dvt-mode-row:has(.dvt-mode-switch:not(:disabled)):hover {
+      background: var(--dsw-alias-interactive-bg-hover);
     }
   }
 `
@@ -560,7 +693,7 @@ function VibeTradingChip(props) {
       'aria-label': active ? 'Vibe Trading 已启用' : 'Vibe Trading 未启用',
       title: active
         ? 'Vibe Trading 已在本会话启用'
-        : 'Vibe Trading 未启用：执行 /vibe-trading on 激活当前会话',
+        : 'Vibe Trading 未启用：点击输入框右下角的模型名称 → Vibe Trading → 打开开关',
     },
     h('span', { className: 'dvt-status__glyph', 'aria-hidden': true }, h(Bars)),
     h('span', { className: 'dvt-status__label' }, 'Vibe Trading'),
@@ -826,6 +959,8 @@ export function apply(ctx: any): void {
         GateFooter,
       ),
     )
+    // Model-menu switch: same two slots as the built-in agent-team switch.
+    registerModeMenu(ctx)
     // Profile settings page on the plugin detail page. Optional by design:
     // deployments without the settings service keep the chip and the panel.
     //

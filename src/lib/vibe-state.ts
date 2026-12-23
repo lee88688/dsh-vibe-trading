@@ -3,7 +3,8 @@
  * footer.
  *
  * Values are derived from the durable session log, not from plugin memory:
- * - activation comes from `/vibe-trading on|off` command events;
+ * - activation comes from dedicated mode records (legacy `/vibe-trading on|off`
+ *   command events only for sessions that predate those records);
  * - the gate footer prefers the answer gate's ignorable plugin record
  *   (`plugin:dsh-vibe-trading/gate`), which carries the figure details without
  *   entering the model-visible surface;
@@ -20,6 +21,7 @@
  */
 import path from 'node:path'
 import { gateRecordOf } from './gate-record.js'
+import { modeRecordOf } from './session-mode.js'
 import { runKeyOf } from './chart/run-key.js'
 // Re-exported so callers/tests that looked for the projection helper here keep
 // working; the implementation lives beside the other run-key rules.
@@ -66,6 +68,12 @@ export interface VibeBacktestRef {
 /** Highest command intent seen in the log for this plugin, or null before any. */
 export interface VibeTradingState {
   requested: 'on' | 'off' | null
+  /**
+   * Last dedicated mode record ('on' | 'off'), or null before any exists.
+   * Once present it overrides the legacy command-derived `requested`; commands
+   * only stay readable as a fallback for sessions written before the switch.
+   */
+  mode: 'on' | 'off' | null
   /** Turn whose events are currently being folded. */
   currentTurn: number | null
   /** Per-turn gate outcome keyed by turn number (string); culled to recent turns. */
@@ -446,18 +454,27 @@ export function vibeProjectionDefinition(options: ProjectionOptions = {}) {
     // v6: nested run keys are preserved (no basename fallback), `vt_call`
     // backtests fold, and a turn that ends with a still-pending backtest call
     // marks its ref as error; drop stale v5 checkpoints.
-    stateVersion: 6,
+    // v7: the dedicated mode record becomes the state source (`requested` now
+    // follows the last record; legacy command records only fill in before any
+    // record exists), and the view exposes whether the session has started a
+    // turn so the menu switch can keep the pre-first-turn `off` rule.
+    stateVersion: 7,
     stateSchema: identitySchema,
-    init: (): VibeTradingState => ({ requested: null, currentTurn: null, gate: {}, backtests: {}, calls: {} }),
+    init: (): VibeTradingState => ({ requested: null, mode: null, currentTurn: null, gate: {}, backtests: {}, calls: {} }),
     apply(state: VibeTradingState, event: any): VibeTradingState {
       if (!state || !event) return state
+      const recorded = modeRecordOf(event)
+      if (recorded !== null) return { ...state, mode: recorded, requested: recorded }
       if (event.type === 'command/run') {
         const data = event.data ?? {}
         if (data.name !== COMMAND_NAME) return state
+        // A dedicated mode record is authoritative once present; command
+        // records remain only as the legacy fallback before the first record.
+        if (state.mode !== null) return state
         const word = firstWord(data.args)
         if (word === 'on') return { ...state, requested: 'on' }
-        // Once a turn has started, `/vibe-trading off` is refused by the command
-        // handler but its input is still logged; folding it would make the chip
+        // Once a turn has started, legacy `/vibe-trading off` was refused but its
+        // input was still logged; folding it would make the chip
         // (and auto-restore) claim the session is off while its tools are live.
         if (word === 'off' && state.currentTurn === null) return { ...state, requested: 'off' }
         return state
@@ -550,6 +567,7 @@ export function vibeProjectionDefinition(options: ProjectionOptions = {}) {
       viewSchema: identitySchema,
       view: (state: VibeTradingState) => ({
         requested: state?.requested ?? null,
+        started: state?.currentTurn !== null && state?.currentTurn !== undefined,
         gate: state?.gate ?? {},
         backtests: state?.backtests ?? {},
       }),

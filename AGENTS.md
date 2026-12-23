@@ -1,7 +1,7 @@
 # AGENTS.md — dsh-vibe-trading 跨会话交接
 
 > 给后续 session / 其他 agent 的最小必要上下文。先读本文件，再看 [docs/README.md](docs/README.md)（文档索引）；细节都在 `docs/`。
-> 最后更新：2026-12-19（评审二审 D39：inline code 整行包裹的 `unsourced_symbol_figures` 不再被 code 规则遮蔽，加强 fenced/correction 回归；`check_grounding.py` 84/84，测试 440）。上一条 2026-12-19（D38：补全 D37 suppression 边界，`figure_undeclared` 与点号 `YYYY.MM`；已被 D39 补强）。上一条 2026-12-18（hotfix D37：撤回 D36 的 provenance 收窄与 `calc → observed` 指引，`financial_rigor`/`quantlib_call` 纯计算结果不再入证据账本；已被 D38 补全边界）。上一条 2026-12-18（D36：数字门禁 provenance 收窄 + `report_figures` 可操作反馈 + 跨标的 calc observed 指引；已被 D37 取代）。上一条 2026-12-16（回测图表分支审查修复：回测图表 host/client、文档、校验脚本、打包与 parity 对齐；决策 D30–D34；测试 440）。上一条 2026-12-15（合并 main：DSH 0.3.0-rc.2 适配（plugin-record 桥迁到 `dsh-session-store`、配置 seat 改按 bundle 名/行 key、`engines.dsh` 抬到 `>=0.3.0-rc.2`、Node 范围对齐 `^24.22.3 || >=26.13.1`；决策 D35）+ 客户端 TSX/esbuild 构建（D29）+ 回测图表（D30–D34）；当时测试 303）。上一条 2026-12-09（回测 ref 归一化：run 目录 ref 的 backtest call-id fallback，后续演进为 D34 的 native-first；决策 D34）。
+> 最后更新：2026-12-23（D41：模型菜单开关成为唯一的模式变更入口，`/vibe-trading on|off` 暂时停用并提示改走开关；D40：专用模式记录 `plugin:dsh-vibe-trading/mode`（stateVersion 7），Switch 使用官方共享组件，请求在途时禁用并显示加载状态；测试 469）。上一条 2026-12-19（D39：评审二审，inline code 整行包裹的 `unsourced_symbol_figures` 不再被 code 规则遮蔽，加强 fenced/correction 回归；`check_grounding.py` 84/84，测试 440）。上一条 2026-12-19（D38：补全 D37 suppression 边界，`figure_undeclared` 与点号 `YYYY.MM`；已被 D39 补强）。上一条 2026-12-18（hotfix D37：撤回 D36 的 provenance 收窄与 `calc → observed` 指引，`financial_rigor`/`quantlib_call` 纯计算结果不再入证据账本；已被 D38 补全边界）。上一条 2026-12-18（D36：数字门禁 provenance 收窄 + `report_figures` 可操作反馈 + 跨标的 calc observed 指引；已被 D37 取代）。上一条 2026-12-16（回测图表分支审查修复：回测图表 host/client、文档、校验脚本、打包与 parity 对齐；决策 D30–D34；测试 440）。上一条 2026-12-15（合并 main：DSH 0.3.0-rc.2 适配（plugin-record 桥迁到 `dsh-session-store`、配置 seat 改按 bundle 名/行 key、`engines.dsh` 抬到 `>=0.3.0-rc.2`、Node 范围对齐 `^24.22.3 || >=26.13.1`；决策 D35）+ 客户端 TSX/esbuild 构建（D29）+ 回测图表（D30–D34）；当时测试 303）。上一条 2026-12-09（回测 ref 归一化：run 目录 ref 的 backtest call-id fallback，后续演进为 D34 的 native-first；决策 D34）。
 > **公开 git 历史从 0.4.0 开始**（0.2.x–0.3.x 是公开前内部迭代；文中“0.2.7 起/0.3.x 起”是行为溯源，不是公开 tag）。
 
 ## 1. 项目是什么
@@ -18,7 +18,7 @@
 - 运行时 venv：由 `/vibe-trading init` 创建在 `~/.vibe-trading/dsh/venv`（本机实测装的是 vibe-trading-ai 0.1.19；
   Windows 入口 `Scripts/python.exe`，POSIX 为 `bin/python`）
 - **版本固定（单一事实源）**：`PINNED_VERSION = 0.1.19`（`src/lib/config.ts`）。`/vibe-trading init` 默认
-  `pip install vibe-trading-ai==0.1.19`；`/vibe-trading init --latest` 才跟随最新（结果会标"未验证"，`status`/`on` 告警但不阻断）。
+  `pip install vibe-trading-ai==0.1.19`；`/vibe-trading init --latest` 才跟随最新（结果会标"未验证"，`status`/激活时告警但不阻断）。
   `_vendor/Vibe-Trading` 必须 checkout 到同一 tag，`pyproject.toml`/`uv.lock`/运行时 venv 都必须一致：
   `node scripts/validate/check_pin.mjs` **0 FAIL** 才算对齐（WARN 是提示；`--strict` 时 WARN 也算失败）；升级流程见 **skill `vt-version-pin`**。
 - 宿主：DeepSeek Harness（本机 web profile 实测 **0.3.0-rc.2**；Desktop 侧版本可能不同；不同机器/CLI 的 profile 名可能不同）
@@ -44,7 +44,7 @@
 | 适配宿主 | DSH **0.3.0-rc.2**（实测/优化基线）；`engines.dsh = ">=0.3.0-rc.2"`（0.5.1 起，`check_manifest.mjs` 校验形态） |
 | 工具面 | worker **127 个工具**（118 registry + 9 virtual）、**9 个工具组**、advertised **≤89**（worker 面 88 + 本地 `report_figures`；本机缺凭据时目录 83）、未暴露 **39**（hidden 25 + DSH 替代 9 + 网关替代 1 + dropped 4）；90 份技能（含插件自带 `vibe-trading-chart`）。名称跟 VT agent 内部 registry 名（`pattern`/`options_pricing`/`options_payoff`），MCP 门面名只做映射；技能写入、shell、后台任务走 DSH 等价物。**逐工具清单见 [docs/tool-surface.md](docs/tool-surface.md)** |
 | 数字门禁 | **默认开启**（D18）；`report_figures` 工具化，正文不出现 figures 块；预算耗尽后默认只出轮末面板（`onFailure: panel`，D25） |
-| 本地基线 | `pnpm verify`（440 测试 + manifest）、`check_pin.mjs` 0 FAIL、`check_worker.py` 26/26（外网离线时可能少 1 项）、`check_grounding.py` 84/84 |
+| 本地基线 | `pnpm verify`（469 测试 + manifest）、`check_pin.mjs` 0 FAIL、`check_worker.py` 26/26（外网离线时可能少 1 项）、`check_grounding.py` 84/84 |
 
 改动历史看 `git log --oneline`；**任务/待办用 GitHub Issues**，本文件不维护任务清单。
 
@@ -52,8 +52,9 @@
 
 1. **不要在活跃 turn 进行中热重载插件**：`plugin_manager` bundle off/on、升级、重装都会 dispose 活跃会话的
    10 个工具，正在进行的 turn 可能收到 `unknown tool`。**0.2.7 起**，reload/升级/host 重启后，日志里带
-   `/vibe-trading on` 的会话会自动恢复（`src/lib/activation-intent.ts` 折叠 `command/run`，无状态文件；
-   新会话/无 on 不自动开，seeded fork 会自动恢复）；但中途 reload 仍可能打断当前 turn，所以尽量在 turn 之间更新。
+   开启模式记录（`plugin:dsh-vibe-trading/mode`）的会话会自动恢复；没有任何模式记录的旧会话仍按
+   `/vibe-trading on` 的 `command/run` 历史恢复（`src/lib/session-mode.ts` / `activation-intent.ts`，无状态文件；
+   新会话/未开启不自动开，seeded fork 会自动恢复）；但中途 reload 仍可能打断当前 turn，所以尽量在 turn 之间更新。
 2. **门禁默认开，开关在 profile 配置里**（2026-11-14 起）：插件页 → Vibe Trading → **配置** 或
    `/vibe-trading config set verification.enabled false`（也支持 `figuresGate` / `identityGate` / `maxRevisions` /
    `onFailure` / `ignoreRules.*`）。值写进**当前 profile** 的 `cordis.patch.yml`（`- id: dsh-vibe-trading` 行），
@@ -73,11 +74,15 @@
    也不要读 Vibe-Trading 安装包源码/ledger 去绕过门禁（黑盒规则）。
 7. **交易类工具不暴露**（下单/etoro/mandate）；模型必须明确拒绝执行，不编造成交。
 8. 提示词/工具目录里的工具计数是**动态生成**的，不要硬编码绝对路径或把工具数写死进代码（测试除外）。
-9. **`/vibe-trading off` 只在会话开始对话前有效**（判据 `ctx.agents.turnBoundaryOf(session).lastTurn === 0`，
-   经 `optionalAgents(ctx)` 可选读取，未注入时不拒绝）。已开始对话的会话返回错误：历史里的工具调用会变成
-   `unknown tool`（实测 5 次），且作废前缀缓存。要验证 `off` 请新建会话（不要先发 prompt）；要"不带 VT 的会话"就新建。
-   **被拒绝的 `off` 不算关闭意图**：`command/run` 输入仍会落盘，所以 `activation-intent.ts` / `vibeTrading` 投影
-   只认第一个 `turn/start` 之前的 `off`；否则一次 reload 会让"从未关过"的会话静默丢工具（0.3.2 修复）。
+9. **模型菜单开关是唯一的状态变更入口；`/vibe-trading on|off` 命令已暂时停用**：入口是点击输入框右下角的
+   模型名称（如 `DeepSeek V4.1 Flash group`）→ 模型菜单 →「Vibe Trading 关闭/开启 ›」→ Switch。
+   命令形式只返回 error 提示（提示改用开关），**不改变状态、不写模式记录**，不要再用它验证开关。
+   关闭仍只允许在会话第一轮前（判据 `ctx.agents.turnBoundaryOf(session).lastTurn === 0`，经 `optionalAgents(ctx)`
+   可选读取，未注入时不拒绝）：开始对话后 host 路由拒绝、菜单开关保持开启并禁用并说明原因；要"不带 VT 的会话"
+   就新建。历史原因：DSH 对每条命令都会写可见的 `command/run` + `command/done`，旧的“已关闭”文案会和后来的
+   开启状态看起来矛盾。旧会话没有模式记录时仍兼容读取历史 `command/run`（只认首个 `turn/start` 前的 `off`，
+   被拒绝的 `off` 不算关闭意图）；一旦有 `plugin:dsh-vibe-trading/mode` 记录，command 历史不再影响状态。
+   测试驱动插件用 `setSessionModeForDriver` 调同一个 host 操作，不写命令记录。
 10. **注入消息必须自带 `id`/`role`**：`agent.followup` / `agent.steer` 把 payload 原样持久化成 `user/message`，
     DSH **只在下次加载时**校验 `id` 与 `role`（append 不校验）；只传 `{content, source}` 会让会话变成
     corrupt（`session event at seq N lacks an identified message`）。统一用插件里的 `userMessage()` /
@@ -90,7 +95,7 @@
     当前 clone 的 `main` 正好停在该 commit 上也算对齐（比较的是 SHA）；不要拿未打 tag 的 main 最新提交当参照。
     升级 = 改 `PINNED_VERSION` + `pyproject.toml` + `uv.lock` + vendor tag + 重跑 parity/capture/全套校验，
     流程见 skill `vt-version-pin`；任一处不一致，等于测试跑的不是用户装的版本。
-    升级 **DSH 宿主**（不是 vibe-trading-ai）时：先跑一遍真实会话 smoke（`/vibe-trading on` + 工具 + 门禁），
+    升级 **DSH 宿主**（不是 vibe-trading-ai）时：先跑一遍真实会话 smoke（从模型菜单开关开启 + 工具 + 门禁），
     把宿主差异写进 §8，然后把 `engines.dsh` 下限抬到新的优化基线——本插件的策略是"跟着验证过的宿主版本走"
     （当前 `>=0.3.0-rc.2`）；抬高意味着旧 profile 里本 bundle 会被跳过，旧宿主（Desktop 等）需同步升级，
     过渡期可用 `plugin_manager set_version_exemption` 对精确版本对临时放行。
@@ -145,12 +150,15 @@ src/lib/verify.ts     数字核实门禁客户端：beforeCall/afterResult/decla
 worker/vibe_trading_worker.py   长驻 Python worker（newline JSON-RPC）
 prompt/vibe-trading.md         移植的领域提示词（正文 ≈6.8k tok；激活后 prompt section ≈12.3k tok）
 toolsets.json                 staticCore 5 + 9 组 + virtualTools 6 + credentialGated + hidden/dropped + localTools
-client/                      客户端半源码（TSX）：状态芯片 + turnTail 门禁面板 + 插件页「配置」表单 + 回测图表
+client/                      客户端半源码（TSX）：状态芯片 + 模型菜单开关 + turnTail 门禁面板 + 插件页「配置」表单 + 回测图表
+client/mode.tsx              模型菜单：`conversation.input.model.options` 摘要行 + `.pane` 详情 Switch（与内置智能体团队同款 slot）
 client/backtest/              回测图表：turnTail 回测卡片、right-sidebar tab 注册、数据 fetch、lightweight-charts 面板
 src/lib/chart/                回测图表 host 侧：run key/产物解析/时间归一化/指标推断/chart_spec/`/api/vibe-trading.backtest` 路由
+src/lib/session-mode.ts       会话模式记录 `plugin:dsh-vibe-trading/mode`：开/关各一条、最后一条生效；旧 command 历史兼容
+src/lib/mode-route.ts         模型菜单开关的 host 入口：POST `/api/vibe-trading.mode`（与开关注册共用 enable/disable；测试驱动见 setSessionModeForDriver）
 skills/vibe-trading-chart/    插件自带 VT 技能（worker 注入 SkillsLoader；随 skills/ 发布）
 scripts/dev/build-client.mjs 客户端构建：esbuild → dist/client.js（wrapper/源码映射/HMR 轮询）
-tests/                        440 个 node:test（import dist/）
+tests/                        469 个 node:test（import dist/）
 scripts/dev/release-plan.mjs  版本推导：conventional commits → bump / Release-As / 风险闸 / release notes
 scripts/dev/release-policy.json 唯一策略源：type→版本、风险路径、footer/Marker
 scripts/dev/check-commit.mjs  提交格式 + Release-Gate 检查（commit-msg 钩子与 CI 共用）
@@ -169,7 +177,7 @@ docs/                         见 [docs/README.md](docs/README.md)；工具面�
 ```bash
 pnpm typecheck
 pnpm build
-node tests/run-all.mjs                    # 440/440
+node tests/run-all.mjs                    # 469/469
 pnpm check:tests                          # 文档里的测试数与实际一致（会重跑测试）
 node scripts/validate/check_manifest.mjs  # all pass
 node scripts/validate/check_pin.mjs       # PINNED_VERSION 与 _vendor tag/pyproject/uv.lock/venv 一致
@@ -225,9 +233,8 @@ node scripts/dev/command-smoke.mjs        # 命令冒烟（不写 profile）
   observed 证据，跨标的/跨币种汇总只展示 observed 分量或定性）；正文不会出现 figures 块；
 - 门禁面板明细走 `plugin:dsh-vibe-trading/gate` ignorable 插件记录（DSH 实验 API；桥不可用时回退到完整披露文本）；
   记录只在本机会话日志里，模型不可见，正文与前缀缓存不受影响；
-- 自动恢复只认 session 日志里的 `command/run on`（last-wins）；0.1.x 时代没有 `recordInput` 的旧会话无法推断；
-  `startup` 的纯新会话不自动开（日志里没有 `on` 意图，`maybeAutoActivate` 自然 no-op）；**seeded fork 会自动恢复**——DSH 的 `SessionStartSource` 没有 `'fork'`，fork 报 `startup` + `header.isSeeded`，判据是 `shouldRestoreOnCreation()`；`resume`（host 重启/持久化加载）同样恢复；
-- 未验证版本（`/vibe-trading init --latest` 或手动升级）仍可运行，但 `status`/`on` 会提示未验证，激活时还会用 worker 实时 `tools/list` 对比 `toolsets.json` 快照，缺失工具会显示“工具面漂移”；回退：`/vibe-trading init --pinned`；
+- 模式状态：会话日志里的 `plugin:dsh-vibe-trading/mode { v:1, enabled }`（ignorable 插件记录，沿用 gate 的桥；不进模型上下文，随 resume/fork 携带）；开/关各追加一条，最后一条生效。`vibeTrading` 投影（stateVersion 7，视图带 `requested` 和 `started`）与自动恢复优先读它；只有**没有任何模式记录**的旧会话才回退读 `/vibe-trading on|off` 的 `command/run`（last-wins、首轮后被拒绝的 off 不算）。`/vibe-trading on|off` 命令已暂时停用（只提示改用模型菜单开关，不改变状态）；`/vibe-trading status|init|config` 保留。`startup` 的纯新会话不自动开；**seeded fork 会自动恢复**——DSH 的 `SessionStartSource` 没有 `'fork'`，fork 报 `startup` + `header.isSeeded`，判据是 `shouldRestoreOnCreation()`；`resume`（host 重启/持久化加载）同样恢复；桥不可用时开关报错不翻转；
+- 未验证版本（`/vibe-trading init --latest` 或手动升级）仍可运行，但 `status`/激活时会提示未验证，激活时还会用 worker 实时 `tools/list` 对比 `toolsets.json` 快照，缺失工具会显示“工具面漂移”；回退：`/vibe-trading init --pinned`；
 - **发布形态 / npm 同名包**：本仓库发布为 `@monsterlee/dsh-vibe-trading`（scope `monsterlee`，public），profile 行 id
   仍是 `dsh-vibe-trading`。npm 上不带 scope 的 `dsh-vibe-trading` 是另一个实现，不要装错，也不要在 fork 里
   `npm publish`。`pnpm install` 的 `prepare` 构建 `dist/`；`dist/` 仍不进 git。
@@ -244,7 +251,7 @@ node scripts/dev/command-smoke.mjs        # 命令冒烟（不写 profile）
     `plugins.row.config`，key = `<包名>#dsh-vibe-trading`。两处都注册（只注册行 id 的 0.2.x key 会让表单不出现）。
     宿主若没有 `configForms`/settings 服务则不注册；此时 `/vibe-trading config set` 会提示改用 profile 文件；
   - 冷启动 ~17s（init 后台预热后热启动 ~4s）；
-- 热重载/升级会 dispose 活跃会话的工具，但 0.2.7 起带 `/vibe-trading on` 历史的会话自动恢复；进行中的 turn 仍可能被打断；
+- 热重载/升级会 dispose 活跃会话的工具，但 0.2.7 起带开启模式记录（或旧 `/vibe-trading on` 历史）的会话自动恢复；进行中的 turn 仍可能被打断；
 - `driver/` 仅测试用，在修改插件之后需要开始测试就需要加载，中途可以不考虑禁止
 - **DSH 0.3.0-rc.2 适配要点**（2026-12-14 升级核对，决策 D35）：
   - `appendPluginRecord` / `pluginRecordOf` 已从 `@deepseek-ai/dsh-session` 迁到
@@ -289,5 +296,5 @@ node scripts/dev/command-smoke.mjs        # 命令冒烟（不写 profile）
 2. `git status` / `git log --oneline -5` 确认工作区干净、看最近改动；
 3. 跑一遍第 5 节本地校验 + `node scripts/validate/check_pin.mjs`，确认基线与版本 pin 都 OK；
 4. 若要做真实会话验证：按 [docs/development.md](docs/development.md) §4；
-5. 改提示词/工具面后：`pnpm build` → reload 插件（无活跃会话时）→ 新会话 `/vibe-trading on` 验证；
+5. 改提示词/工具面后：`pnpm build` → reload 插件（无活跃会话时）→ 新会话从模型菜单开关开启验证；
 6. 收尾：更新 [docs/development.md](docs/development.md)（测试/验收）、用户可见行为同步 `README.md`（中文默认）/ `README.en.md`，必要时 [docs/decisions.md](docs/decisions.md) / [docs/architecture.md](docs/architecture.md)，提交（提交前读 skill `commit`，风险面走 skill `release-gate`）。版本号由 release workflow 写回 `package.json`，不要手改；发布说明由提交记录生成，不维护 CHANGELOG。

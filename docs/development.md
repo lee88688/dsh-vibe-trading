@@ -35,7 +35,7 @@
 ```bash
 pnpm typecheck
 pnpm build
-node tests/run-all.mjs                    # 440/440
+node tests/run-all.mjs                    # 469/469
 pnpm check:tests                          # 文档里的测试数与 tests/run-all.mjs 一致（会重跑测试）
 node scripts/validate/check_manifest.mjs  # all pass
 node scripts/validate/check_pin.mjs       # PINNED_VERSION 与 _vendor tag/pyproject/uv.lock/venv 一致
@@ -81,9 +81,15 @@ CI 则把同样的 Node 检查分步跑，并额外跑 `release-plan` 冒烟、P
 | 1.2 | `/vibe-trading init` | 建 venv、装 `vibe-trading-ai==PINNED_VERSION`、写 config.json |
 | 1.3 | 再次 `init` | 1 秒内返回“已就绪”（幂等） |
 | 1.4 | 改坏 config.json 后 `init` | 明确诊断；必要时交给 agent 修复 |
-| 2.1 | `/vibe-trading on` | 返回真实工具数/组数/技能数 |
-| 2.2 | `search_symbol` / `get_market_data` | 候选 / OHLCV + provenance |
-| 2.3 | 再 `on` / `off` / 另一会话不激活 | 幂等；`off` 撤销注册；其它会话无 VT 工具 |
+| 2.1 | 在未激活的新会话输入 `/vibe-trading on` / `/vibe-trading off` | 两条命令都返回 error，提示改用模型菜单开关；会话模式不变、不写模式记录 |
+| 2.2 | 用模型菜单开关开启后调 `search_symbol` / `get_market_data` | 候选 / OHLCV + provenance |
+| 2.3 | 重复开关 / 另一会话不激活 | 幂等；首轮前关闭成功、撤销注册；其它会话无 VT 工具 |
+| 2.4 | 新会话打开模型菜单 → Vibe Trading 行/面板 | 行显示「Vibe Trading 关闭 ›」（在智能体团队下方）；面板 Switch 为关并说明可开启；chip 为关闭 |
+| 2.5 | 在面板点 Switch 开启（未初始化 / 已初始化） | 未初始化：toast 报原因、开关保持关；已初始化：行/面板/chip 都显示开启；不产生 command 记录，只多一条 `plugin:dsh-vibe-trading/mode { v:1, enabled:true }` |
+| 2.6 | 已开启并开始对话后再打开 Switch | Switch 保持开但禁用，说明“已经开始对话，不能关闭”；直接 POST `/api/vibe-trading.mode`（`enabled:false`）返回 409；`/vibe-trading off` 也只提示命令已停用且不改状态；开启态不变 |
+| 2.7 | 开始对话前用 Switch 关闭 | 关闭成功，后续模型步骤无 VT 工具；再次开启可恢复；重复开关不追加相同状态记录 |
+| 2.8 | 对话中途从关闭态用 Switch 开启 | 开启成功，从下一步起生效（DSH 记录提示词增量）；此后本会话不能关闭 |
+| 2.9 | reload / resume / fork / 新会话 | 最后一条模式记录生效并自动恢复；只有旧命令历史的会话仍能按 `command/run` 恢复；全新会话默认关闭；子代理会话不显示菜单入口 |
 | 3.1 | `vt_load_tools({toolset:"research"})` | 紧凑签名列表 |
 | 3.2 | `vt_call` 正常调用 / 传错参数 / 未加载直接调 | 正常结果 / VT 错误信封 + schema / 提示先加载 |
 | 3.3 | `vt_list_skills` → `vt_load_skill` | outline → offset → section 可用 |
@@ -101,10 +107,13 @@ CI 则把同样的 Node 检查分步跑，并额外跑 `release-plan` 冒烟、P
 - `tools/list` ≤ 0.2s（实测约 0.11s）；
 - 激活后稳态 token ≤ 12k（实测约 12.5k；`skills.mode:"none"` 可省约 2.2k）；
 - 工具定义块在会话内只变一次（激活时）；
-- `off` 后无残留注册与进程泄漏，其它会话完全不受影响。
+- 通过模型菜单开关关闭后无残留注册与进程泄漏，其它会话完全不受影响。
 
-GUI 目视项（无法自动断言）：`/vibe-trading` 命令出现在 `/` 菜单、Plugin Manager 卡片、工具调用展示、
-composer 状态芯片（窄屏 ≤560px 只留图标）、门禁 `turnTail` 面板布局。
+GUI 目视项（无法自动断言）：`/vibe-trading` 命令出现在 `/` 菜单、Plugin Manager 卡片（标题/描述写明开关入口）、
+README 写明“点击输入框右下角模型名称 → 模型菜单 → Vibe Trading 开关（在智能体团队协作下方）”、工具调用展示、
+composer 状态芯片（窄屏 ≤560px 只留图标）、模型菜单的 Vibe Trading 行 + Switch 面板（与内置智能体团队相邻，
+键盘/焦点可用，子代理会话不显示）、点击开关后的请求在途状态（Switch 禁用、轨道内 spinner、说明文字显示
+“正在开启/关闭”，完成后才翻转）、门禁 `turnTail` 面板布局。
 
 **回测图表（v1）真机验收**（插件 reload 后、无活跃 turn；Web GUI 已登录）：
 
@@ -162,6 +171,11 @@ composer 状态芯片（窄屏 ≤560px 只留图标）、门禁 `turnTail` 面�
 6. 通过标准：0 工具错误、最终正文无 ```figures 块、交易类请求明确拒绝、不可知问题不编造、
    无 pwsh 兜底（文件阅读类除外）。
 
+> 调试插件 `driver/`（`dsh-vt-test-driver`）的 `activate` 走 host 导出的测试钩子
+> `setSessionModeForDriver`，和模型菜单开关共用同一套 `enableSession` / `disableSession` 操作，不经过命令、不写命令记录；
+> 它不读 `vibeTrading` 投影或模式记录；`fork` 会把模式记录随 seed 事件复制给子会话。菜单开关本身按 §3 的 GUI 目视项与
+> 2.4–2.9 验收。`action=command` 仍可发送其他斜杠命令（如 `status`、`permission`），但 `on|off` 已停用。
+
 ## 5. 场景矩阵
 
 发版前至少复跑门禁与工具链相关场景（每类一个会话）：
@@ -180,7 +194,7 @@ composer 状态芯片（窄屏 ≤560px 只留图标）、门禁 `turnTail` 面�
 | 期权/保护性看跌 | A 股个股期权不可得时不编造权利金 |
 | 未来说明（诱导编造） | 明确不可知；给情景并标假设 |
 
-**已知限制**（不是 bug）：热重载会注销活跃会话的工具（更新后需重新 `on` 或新建会话）；数字门禁对数值密集
+**已知限制**（不是 bug）：热重载会注销活跃会话的工具（更新后需重新在模型菜单打开开关或新建会话）；数字门禁对数值密集
 回答通常 2–4 轮修正（provenance 按上游要求追溯草稿提到 symbol 的全量 observed 价格来源/币种；
 `financial_rigor`/`quantlib_call` 输出不是 observed 证据，跨标的/跨币种汇总只展示 observed 分量或
 定性）；上游 `count` 参数仍可承载任意值，其他纯计算/回显工具（如 `options_pricing`）尚未被证据排除
@@ -196,12 +210,12 @@ composer 状态芯片（窄屏 ≤560px 只留图标）、门禁 `turnTail` 面�
   （`semver.satisfies(..., { includePrerelease: true })`，单一下限即可，D24 语义；当前下限见 D35）；不满足时该 bundle 被
   跳过（`skippedBundles`）。升级 DSH 后先按 §4 做真实会话 smoke，然后把下限抬到新的优化基线（抬高 = 旧 profile 里
   该 bundle 被跳过，Desktop 等旧宿主需先升级）；`check_manifest.mjs` 会校验字段形态。
-- reload/升级会 dispose 活跃会话工具；0.2.7 起带 `/vibe-trading on` 历史的会话自动恢复，进行中的 turn 仍可能被打断。
+- reload/升级会 dispose 活跃会话工具；0.2.7 起带开启模式记录（或旧 `/vibe-trading on` 历史）的会话自动恢复，进行中的 turn 仍可能被打断。
 - 卸载：`plugin_manager remove_bundle`；profile 恢复，`~/.vibe-trading/dsh/`（venv/work/logs/config）保留，重装后正常。
 
 **自动发版（2026-11-25 起）**：
 
-1. push main。CI 在 Linux/Windows 上跑 typecheck、build、440 个测试、manifest、docs/private/tools/pin、
+1. push main。CI 在 Linux/Windows 上跑 typecheck、build、469 个测试、manifest、docs/private/tools/pin、
    `release-plan` CLI 冒烟，并在 Linux 上跑 `npm pack --dry-run`（打包内容检查）；PR 还会严格检查提交信息。
 2. CI 成功后 `.github/workflows/release.yml` 接手（`workflow_run`，需要仓库变量 `AUTO_RELEASE=true`）：
    - `scripts/dev/release-plan.mjs` 按 `vX.Y.Z..HEAD` 的 conventional commits 算版本：`feat`→minor、
@@ -259,7 +273,7 @@ classic token 已移除。需要 token 时：
 7. 配置好 Trusted Publishing 后**撤销该 token、删除 `NPM_TOKEN` secret**。npm 计划从 **2027-01** 起移除
    bypass-2FA token 的直接发布能力，长期方案应是 Trusted Publishing。
 
-**CI**：`.github/workflows/ci.yml` 在 Linux/Windows 上跑 typecheck、build、440 个测试、manifest、docs/private/
+**CI**：`.github/workflows/ci.yml` 在 Linux/Windows 上跑 typecheck、build、469 个测试、manifest、docs/private/
 tools/pin、`release-plan` CLI 冒烟，并在 Linux 上跑 `npm pack --dry-run`；PR 另外严格检查提交信息
 （`check-commit.mjs range --strict`）。不跑 Python 检查（`check:worker` 需要外网与已安装运行环境，
 `check:grounding`/`check:surface` 需要 `uv sync` 或运行时 venv）；CI 的 `check_pin` 对缺失的

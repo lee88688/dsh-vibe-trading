@@ -26,6 +26,8 @@ const CONFIG_SLOT = 'plugins.bundle.config'
 const CONFIG_ROW_SLOT = 'plugins.row.config'
 const TAB_SLOT = 'sidebar.right.pane.tab'
 const TAB_TITLE_SLOT = 'sidebar.right.pane.tab.title'
+const MODE_OPTIONS_SLOT = 'conversation.input.model.options'
+const MODE_PANE_SLOT = 'conversation.input.model.pane'
 const STYLE_ID = 'dsh-vibe-trading/status.css'
 const SETTINGS_STYLE_ID = 'dsh-vibe-trading/settings.css'
 const BACKTEST_STYLE_ID = 'dsh-vibe-trading/backtest.css'
@@ -98,7 +100,13 @@ function fakeConfigForms({ status = 'ready', writable = true, value = {} } = {})
 }
 
 /** Execute client.js the way the host bundle loader does, but inside this process. */
-function loadClient({ withDocument = true, configForms = undefined, document: providedDocument = undefined } = {}) {
+function loadClient({
+  withDocument = true,
+  configForms = undefined,
+  document: providedDocument = undefined,
+  fetch: providedFetch = undefined,
+  statefulHooks = false,
+} = {}) {
   const document = providedDocument ?? (withDocument ? fakeDocument() : undefined)
   let registration
   const context = vm.createContext({
@@ -107,6 +115,7 @@ function loadClient({ withDocument = true, configForms = undefined, document: pr
     // never constructed here (effects stay unrun), so a minimal stand-in is enough.
     navigator: { userAgent: 'node-test' },
     ...(withDocument ? { document } : {}),
+    ...(providedFetch ? { fetch: providedFetch } : {}),
     window: {
       __ModuleLoader__: {
         load(definition) {
@@ -122,6 +131,7 @@ function loadClient({ withDocument = true, configForms = undefined, document: pr
   }
   execute()
 
+  const hooks = { values: [], cursor: 0 }
   const react = {
     createElement: (type, props, ...children) => {
       // Render function components the way React does so the gate panel's
@@ -129,9 +139,20 @@ function loadClient({ withDocument = true, configForms = undefined, document: pr
       if (typeof type === 'function') return type({ ...(props ?? {}), children: children.flat() })
       return { type, props: props ?? {}, children: children.flat() }
     },
-    // Enough of the hooks API for a page render: state stays at its initial
-    // value and effects do not run, so each call renders one snapshot.
-    useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}],
+    // By default state stays at its initial value, so each call renders one
+    // snapshot. The pending-state test opts in to persistent slots and resets
+    // the cursor before re-rendering the pane after a setter ran.
+    useState: (initial) => {
+      if (!statefulHooks) return [typeof initial === 'function' ? initial() : initial, () => {}]
+      const index = hooks.cursor++
+      if (!(index in hooks.values)) hooks.values[index] = typeof initial === 'function' ? initial() : initial
+      return [
+        hooks.values[index],
+        (next) => {
+          hooks.values[index] = typeof next === 'function' ? next(hooks.values[index]) : next
+        },
+      ]
+    },
     useEffect: () => {},
   }
   const jsxRuntime = {
@@ -139,9 +160,30 @@ function loadClient({ withDocument = true, configForms = undefined, document: pr
     jsxs: (type, props) => react.createElement(type, props),
     Fragment: Symbol.for('react.fragment'),
   }
+  const primitives = {
+    // Mirrors the public Switch contract: a controlled button with role=switch.
+    Switch: ({ checked, onChange, label, disabled, title, className, describedBy }) =>
+      react.createElement(
+        'button',
+        {
+          type: 'button',
+          role: 'switch',
+          'aria-checked': checked,
+          'aria-label': label,
+          'aria-describedby': describedBy,
+          title,
+          disabled,
+          className,
+          'data-official-switch': 'true',
+          onClick: () => onChange(!checked),
+        },
+        react.createElement('span', { className: 'switch-thumb' }),
+      ),
+  }
   const modules = new Map([
     ['react', react],
     ['react/jsx-runtime', jsxRuntime],
+    ['@deepseek-ai/dsh-client-ui-primitives/client', primitives],
   ])
   const instantiate = (definition) =>
     definition.factory((specifier) => {
@@ -247,6 +289,9 @@ function loadClient({ withDocument = true, configForms = undefined, document: pr
     execute,
     instantiate,
     react,
+    resetHooks: () => {
+      hooks.cursor = 0
+    },
   }
 }
 
@@ -259,7 +304,7 @@ function mount(options = {}) {
 
 const projection = (requested) => () => ({ requested, gate: {} })
 
-test('client half registers the composer chip and the per-turn gate footer', () => {
+test('client half registers the composer chip, gate footer and model-menu switch', () => {
   const { plugin, registered, applyContext } = loadClient()
   // Spread first: the module runs in a vm realm, so its arrays are not cross-realm deep-equal.
   assert.deepEqual([...plugin.inject], ['slots'])
@@ -267,12 +312,16 @@ test('client half registers the composer chip and the per-turn gate footer', () 
   assert.deepEqual([...registered.keys()], [
     CHIP_SLOT,
     GATE_SLOT,
+    MODE_OPTIONS_SLOT,
+    MODE_PANE_SLOT,
     `${GATE_SLOT}::vibe-trading-backtest`,
     TAB_SLOT,
     TAB_TITLE_SLOT,
   ])
   assert.equal(registered.get(CHIP_SLOT).meta.id, 'vibe-trading-status')
   assert.equal(registered.get(GATE_SLOT).meta.id, 'vibe-trading-gate')
+  assert.equal(registered.get(MODE_OPTIONS_SLOT).meta.id, 'vibe-trading')
+  assert.equal(registered.get(MODE_PANE_SLOT).meta.key, 'vibe-trading')
 })
 
 test('chip stylesheet is injected once and refreshed in place on re-apply', () => {
@@ -505,7 +554,230 @@ test('gate footer stays absent for turns without a gate outcome', () => {
 test('applying without a document (preload) still registers the slots', () => {
   const { plugin, registered, applyContext } = loadClient({ withDocument: false })
   assert.doesNotThrow(() => plugin.apply(applyContext()))
-  assert.equal(registered.size, 5, 'chip + gate footer + backtest links + tab body/title')
+  assert.equal(registered.size, 7, 'chip + gate footer + model-menu row/pane + backtest links + tab body/title')
+})
+
+/* ------------------------------------------------------------------------- */
+/* Model-menu Vibe Trading switch                                              */
+/* ------------------------------------------------------------------------- */
+
+function modeMenuProps(overrides = {}) {
+  return {
+    sessionId: 'session-1',
+    locked: false,
+    useSession: (selector) => selector({ subagent: null }),
+    useSessions: (selector) => selector({ byId: { 'session-1': { origin: 'user' } } }),
+    useProjection: () => ({ requested: 'off', started: false, gate: {}, backtests: {} }),
+    openPane: () => {},
+    reportFailure: () => {},
+    ...overrides,
+  }
+}
+
+test('the model-menu summary shows the mode and opens the Vibe Trading pane', () => {
+  const Summary = mount().registered.get(MODE_OPTIONS_SLOT).component
+  const panes = []
+  const on = Summary(
+    modeMenuProps({
+      useProjection: () => ({ requested: 'on', started: true, gate: {}, backtests: {} }),
+      openPane: (pane) => panes.push(pane),
+    }),
+  )
+  assert.equal(on.type, 'button')
+  assert.equal(on.props.role, 'menuitem')
+  assert.equal(on.props.type, 'button')
+  assert.equal(on.props['data-model-menu-pane'], 'vibe-trading')
+  assert.equal(on.props.disabled, false)
+  assert.match(textOf(on), /Vibe Trading/)
+  assert.match(textOf(on), /开启/)
+  on.props.onClick()
+  assert.deepEqual(JSON.parse(JSON.stringify(panes)), [{ key: 'vibe-trading', title: 'Vibe Trading' }])
+
+  const off = Summary(modeMenuProps({ locked: true }))
+  assert.equal(off.props.disabled, true)
+  assert.match(textOf(off), /关闭/)
+  assert.equal(Summary(modeMenuProps({ useProjection: () => undefined })), null)
+  assert.equal(
+    Summary(modeMenuProps({ useProjection: () => ({ requested: 'on', gate: {}, backtests: {} }) })),
+    null,
+    'a v6 projection from a not-yet-reloaded host hides the switch instead of offering a dead route',
+  )
+})
+
+test('the model-menu entries stay hidden for subagent sessions', () => {
+  const harness = mount()
+  const Summary = harness.registered.get(MODE_OPTIONS_SLOT).component
+  const Pane = harness.registered.get(MODE_PANE_SLOT).component
+  const addressed = modeMenuProps({ useSession: (selector) => selector({ subagent: { address: 'child' } }) })
+  assert.equal(Summary(addressed), null)
+  assert.equal(Pane(addressed), null)
+  const listed = modeMenuProps({
+    useSessions: (selector) => selector({ byId: { 'session-1': { origin: 'subagent' } } }),
+  })
+  assert.equal(Summary(listed), null)
+  assert.equal(Pane(listed), null)
+})
+
+test('the switch can always enable, but disabling after the first turn is locked with a reason', () => {
+  const Pane = mount().registered.get(MODE_PANE_SLOT).component
+  const switchOf = (tree) => findNode(tree, (node) => node.type === 'button' && node.props?.role === 'switch')
+
+  const freshOn = Pane(
+    modeMenuProps({ useProjection: () => ({ requested: 'on', started: false, gate: {}, backtests: {} }) }),
+  )
+  const freshSwitch = switchOf(freshOn)
+  assert.equal(freshSwitch.props['data-official-switch'], 'true', 'the switch is the shared official primitives component')
+  assert.equal(freshSwitch.props['aria-checked'], true)
+  assert.equal(freshSwitch.props.disabled, false)
+  assert.equal(freshSwitch.props['aria-label'], 'Vibe Trading')
+  assert.equal(freshSwitch.props['aria-describedby'], 'dvt-mode-description')
+  assert.match(textOf(freshOn), /开始对话前可以再次开启或关闭/)
+
+  const startedOn = Pane(
+    modeMenuProps({
+      useProjection: () => ({ requested: 'on', started: true, gate: {}, backtests: {} }),
+      reportFailure: (message) => {
+        throw new Error(`locked switch must not report: ${message}`)
+      },
+    }),
+  )
+  const lockedSwitch = switchOf(startedOn)
+  assert.equal(lockedSwitch.props['aria-checked'], true)
+  assert.equal(lockedSwitch.props.disabled, true)
+  assert.match(lockedSwitch.props.title, /不能关闭/)
+  assert.match(textOf(startedOn), /已经开始对话，不能关闭 Vibe Trading/)
+  assert.doesNotThrow(() => lockedSwitch.props.onClick())
+
+  const startedOff = Pane(
+    modeMenuProps({ useProjection: () => ({ requested: 'off', started: true, gate: {}, backtests: {} }) }),
+  )
+  const enableSwitch = switchOf(startedOff)
+  assert.equal(enableSwitch.props['aria-checked'], false)
+  assert.equal(enableSwitch.props.disabled, false)
+  assert.match(textOf(startedOff), /仍可开启；开启后本会话将不能关闭/)
+})
+
+test('the switch posts the session mode request and reports a rejected outcome', async () => {
+  const calls = []
+  const harness = loadClient({
+    fetch: async (url, init) => {
+      calls.push([url, init])
+      return {
+        ok: false,
+        status: 409,
+        async json() {
+          return { ok: false, error: { code: 'enable-failed', message: '尚未初始化' } }
+        },
+      }
+    },
+  })
+  harness.plugin.apply(harness.applyContext())
+  const Pane = harness.registered.get(MODE_PANE_SLOT).component
+  const toasts = []
+  const tree = Pane(
+    modeMenuProps({
+      sessionId: 'session-9',
+      useProjection: () => ({ requested: 'off', started: true, gate: {}, backtests: {} }),
+      reportFailure: (message) => toasts.push(message),
+    }),
+  )
+  const toggle = findNode(tree, (node) => node.type === 'button' && node.props?.role === 'switch')
+  toggle.props.onClick()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0][0], 'api/vibe-trading.mode')
+  assert.equal(calls[0][1].method, 'POST')
+  assert.deepEqual(JSON.parse(calls[0][1].body), { sessionId: 'session-9', enabled: true })
+  assert.deepEqual(toasts, ['Vibe Trading 开启失败：尚未初始化'])
+})
+
+test('the switch is disabled and shows a loading state while the mode request is in flight', async () => {
+  const responses = []
+  const harness = loadClient({
+    statefulHooks: true,
+    fetch: () => new Promise((resolve) => responses.push(resolve)),
+  })
+  harness.plugin.apply(harness.applyContext())
+  const Pane = harness.registered.get(MODE_PANE_SLOT).component
+  const switchOf = (tree) => findNode(tree, (node) => node.type === 'button' && node.props?.role === 'switch')
+  const render = (props) => {
+    harness.resetHooks()
+    return Pane(props)
+  }
+
+  const idleProps = modeMenuProps({
+    useProjection: () => ({ requested: 'off', started: false, gate: {}, backtests: {} }),
+  })
+  const idle = render(idleProps)
+  assert.equal(idle.props['aria-busy'], undefined)
+  assert.equal(switchOf(idle).props.disabled, false)
+  assert.equal(switchOf(idle).props.className, 'dvt-mode-switch')
+
+  switchOf(idle).props.onClick()
+  assert.equal(responses.length, 1)
+  const loading = render(idleProps)
+  const loadingSwitch = switchOf(loading)
+  assert.equal(loading.props['aria-busy'], 'true')
+  assert.equal(loadingSwitch.props.disabled, true)
+  assert.equal(loadingSwitch.props['aria-checked'], false, 'the switch must not optimistically flip while the worker starts')
+  assert.match(loadingSwitch.props.className, /dvt-mode-switch--pending/)
+  assert.match(loadingSwitch.props.title, /正在开启 Vibe Trading/)
+  assert.match(textOf(loading), /正在开启 Vibe Trading（首次需要启动运行环境，请稍候）…/)
+  assert.ok(findNode(loading, (node) => node.type === 'p' && node.props?.role === 'status'))
+  // A second click while pending is ignored: the host write is still in flight.
+  loadingSwitch.props.onClick()
+  assert.equal(responses.length, 1)
+
+  responses[0]({ ok: true, status: 200, json: async () => ({ ok: true, enabled: true }) })
+  await new Promise((resolve) => setImmediate(resolve))
+  const enabled = render({
+    ...idleProps,
+    useProjection: () => ({ requested: 'on', started: false, gate: {}, backtests: {} }),
+  })
+  assert.equal(enabled.props['aria-busy'], undefined)
+  assert.equal(switchOf(enabled).props.disabled, false)
+  assert.doesNotMatch(switchOf(enabled).props.className, /dvt-mode-switch--pending/)
+
+  switchOf(enabled).props.onClick()
+  assert.equal(responses.length, 2)
+  const closing = render({
+    ...idleProps,
+    useProjection: () => ({ requested: 'on', started: false, gate: {}, backtests: {} }),
+  })
+  const closingSwitch = switchOf(closing)
+  assert.equal(closing.props['aria-busy'], 'true')
+  assert.equal(closingSwitch.props.disabled, true)
+  assert.equal(closingSwitch.props['aria-checked'], true)
+  assert.match(closingSwitch.props.className, /dvt-mode-switch--pending/)
+  assert.match(textOf(closing), /正在关闭 Vibe Trading…/)
+
+  responses[1]({ ok: true, status: 200, json: async () => ({ ok: true, enabled: false }) })
+  await new Promise((resolve) => setImmediate(resolve))
+  const disabled = render({
+    ...idleProps,
+    useProjection: () => ({ requested: 'off', started: false, gate: {}, backtests: {} }),
+  })
+  assert.equal(disabled.props['aria-busy'], undefined)
+  assert.equal(switchOf(disabled).props.disabled, false)
+  assert.doesNotMatch(switchOf(disabled).props.className, /dvt-mode-switch--pending/)
+})
+
+test('the model-menu switch styles ship in the plugin stylesheet', () => {
+  const css = styleById(mount().document, STYLE_ID).textContent
+  assert.match(css, /\.dvt-mode-summary\s*\{[^}]*height: 34px/)
+  assert.match(css, /\.dvt-mode-pane\s*\{[^}]*display: flex/)
+  assert.match(css, /\.dvt-mode-description\s*\{[^}]*color: var\(--dsw-alias-label-secondary\)/)
+  // Switch track/thumb styling is owned by the shared official primitive; the
+  // plugin sheet only extends the row hit target.
+  assert.match(css, /\.dvt-mode-row \.dvt-mode-switch\s*\{[^}]*position: static/)
+  assert.match(css, /\.dvt-mode-switch::after\s*\{[^}]*inset: 0/)
+  assert.doesNotMatch(css, /\.dvt-mode-switch__thumb/)
+  assert.doesNotMatch(css, /\.dvt-mode-switch\s*\{[^}]*background:/)
+  assert.match(css, /\.dvt-mode-row \.dvt-mode-switch--pending\[aria-checked\]\s*\{[^}]*opacity: 1/)
+  assert.match(css, /\.dvt-mode-switch--pending > span\s*\{[^}]*visibility: hidden/)
+  assert.match(css, /\.dvt-mode-switch--pending::before\s*\{[^}]*animation: dvt-mode-spin/)
+  assert.match(css, /@keyframes dvt-mode-spin\s*\{[^}]*rotate\(360deg\)/)
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\)/)
 })
 
 /* ------------------------------------------------------------------------- */

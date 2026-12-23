@@ -26,7 +26,7 @@ git clone https://github.com/lee88688/dsh-vibe-trading.git
 cd dsh-vibe-trading
 pnpm install        # "prepare" builds dist/
 pnpm hooks:install  # commit-msg hook: conventional commits + release gate
-pnpm verify         # typecheck + build + 440 tests + manifest + test-count check
+pnpm verify         # typecheck + build + 469 tests + manifest + test-count check
 ```
 
 `dist/` is git-ignored. Maintainers publish the package as `@monsterlee/dsh-vibe-trading`; do not run
@@ -80,7 +80,7 @@ Run the relevant subset before opening a pull request:
 |---|---|
 | `pnpm typecheck` | TypeScript strict typecheck |
 | `pnpm build` | Emit `dist/` |
-| `node tests/run-all.mjs` | 440 Node unit tests |
+| `node tests/run-all.mjs` | 469 Node unit tests |
 | `pnpm check:tests` | doc test counts match the suite (re-runs the tests) |
 | `node scripts/validate/check_manifest.mjs` | package/patch/locale/toolset consistency |
 | `pnpm check:docs` | relative Markdown links |

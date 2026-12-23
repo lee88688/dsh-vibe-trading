@@ -8,10 +8,17 @@ Run Vibe-Trading's finance research tools, skills and number discipline inside D
 
 ## Activate and inspect
 
-- `/vibe-trading on` in a new session: registers 10 session tools (6 core + 4 gateway tools) and
-  injects the domain prompt into that session.
+- **Where the switch is**: click the model name at the bottom-right of the composer (for example
+  `DeepSeek V4.1 Flash group`) → model menu → **Vibe Trading 关闭/开启 ›** → toggle the Switch in the
+  detail pane. The entry sits below **智能体团队协作** and affects only the current session.
+- Enabling registers 10 session tools (6 core + 4 gateway tools) and injects the domain prompt into
+  that session.
 - `/vibe-trading status` shows the environment, worker, number gate and this session's state.
-  `/vibe-trading off` only works before a session's first turn.
+  Turning the switch off is only possible before a session's first turn; create a new session to
+  continue without Vibe Trading.
+- `/vibe-trading on` / `/vibe-trading off` are temporarily disabled: they point to the model-menu
+  switch without changing the session mode. Legacy command history is only read for compatibility
+  restore in old sessions.
 - First use: run `/vibe-trading init` once to build the Python environment (1–2 minutes; idempotent).
 
 ## The Configuration section below

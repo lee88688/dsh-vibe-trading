@@ -31,7 +31,11 @@ npm 包：[`@monsterlee/dsh-vibe-trading`](https://www.npmjs.com/package/@monste
 - **数字核实门禁默认开启。** `report_figures` 是真实工具，正文不出现 `figures` 代码块；identity /
   evidence / derived 三类检查在数字回答被接受前运行，轮末 `turnTail` 面板展示核实明细。机制见
   [docs/number-verification.md](docs/number-verification.md)。
-- **按会话激活。** `/vibe-trading on` 只影响当前会话；reload/升级后，日志里带 `on` 的会话会自动恢复。
+- **按会话开启，开关在模型菜单里。** 点击输入框右下角的模型名称（如 `DeepSeek V4.1 Flash group`）打开
+  模型菜单，在「智能体团队协作」下方找到「Vibe Trading 关闭/开启 ›」，点开后用详情面板里的 Switch
+  切换；它只影响当前会话。开启状态记在会话日志里的一条小模式记录中，reload/升级/恢复后自动生效
+  （旧会话仍按旧 `/vibe-trading on` 历史恢复）。随时可以开启；关闭只在会话第一轮对话前可用，开始对话后
+  模型菜单里的开关会禁用并说明原因。
 - **回测结果可视化。** 回测结束后，回答下方出现该轮 run 的**回测卡片**（单 run 为 `回测结果 · <run>`；
   同轮多个 run 时在卡片内展开/收起）；点开右栏图表可看 K 线与买卖点、
   目标/实际权重、净值与基准、回撤曲线、交易明细和回撤区间，并叠加指标与标注：agent 可通过 run 根目录的
@@ -69,9 +73,11 @@ plugin_manager install_bundle target = "@monsterlee/dsh-vibe-trading@latest"
 
 ```text
 /vibe-trading init     # 创建 ~/.vibe-trading/dsh/venv，安装 vibe-trading-ai==0.1.19
-/vibe-trading on       # 激活当前会话（不影响其它会话）
 /vibe-trading status
 ```
+
+初始化完成后，**点击输入框右下角的模型名称**（如 `DeepSeek V4.1 Flash group`）→ 在模型菜单里找到
+「Vibe Trading 关闭/开启 ›」→ 打开面板后切换 Switch。入口就在模型菜单的「智能体团队协作」下面。
 
 `init` 冷缓存约 1–2 分钟，可重复执行。它把安装事实写到 `~/.vibe-trading/dsh/config.json`；行为配置
 （门禁、技能模式、worker 参数）则写进当前 profile 的 `cordis.patch.yml`，两者不要混。
@@ -88,29 +94,41 @@ git clone https://github.com/lee88688/dsh-vibe-trading.git
 cd dsh-vibe-trading
 pnpm install        # 安装开发依赖，并通过 prepare 构建 dist/
 pnpm hooks:install  # 安装 commit-msg 钩子（提交规范 + Release-Gate）
-pnpm verify         # 可选：类型检查 + 构建 + 440 个测试 + manifest 校验
+pnpm verify         # 可选：类型检查 + 构建 + 469 个测试 + manifest 校验
 ```
 
 在 DSH 里用 `plugin_manager install_bundle target = "<本仓库的绝对路径>"` 安装，或在
-**插件 → 添加插件** 里选择目录；之后同样在新会话执行 `init` / `on`。
+**插件 → 添加插件** 里选择目录；之后同样在新会话先执行 `init`，再从模型菜单开启。
 
 ## 常用命令
 
 | 命令 | 作用 |
 |---|---|
 | `/vibe-trading init [--pinned\|--latest]` | 创建/修复 Python venv，安装固定版本（默认 `0.1.19`） |
-| `/vibe-trading on` | 启动/复用 worker，激活当前会话 |
-| `/vibe-trading off` | 撤销当前会话的工具；只在该会话第一轮对话前可用 |
 | `/vibe-trading status` | 查看环境、worker、门禁和会话状态 |
 | `/vibe-trading config set <key> <value>` | 修改 profile 设置（例如 `verification.enabled false`） |
+
+### 开启/关闭开关在哪
+
+1. 点击输入框右下角的**模型名称**（如 `DeepSeek V4.1 Flash group`）打开模型菜单。
+2. 在「模型」「推理等级」「智能体团队协作」下面点击 **「Vibe Trading 关闭/开启 ›」**。
+3. 在详情面板里切换 Switch。
+
+状态用底部 chip、菜单行和面板同时显示，三者读同一份记录。请求在途时 Switch 保持禁用并显示加载指示，
+说明文字提示首次开启需要启动运行环境；完成后开关才翻转。
+
+`/vibe-trading on` 与 `/vibe-trading off` 命令**暂时停用**：输入后会提示改用上面的开关，不会改变会话模式。
+这样对话里不会再产生容易误读的“已开启/已关闭”命令记录；旧会话日志里的历史命令只用于兼容恢复。
 
 激活后注册 6 个常驻工具（含 `report_figures`）和 4 个网关工具（`vt_load_tools` / `vt_call` /
 `vt_list_skills` / `vt_load_skill`）。逐工具对照见 [docs/tool-surface.md](docs/tool-surface.md)。
 
 ## 设计要点
 
-- **激活靠命令，不做全局挂载。** 只有执行 `/vibe-trading on` 的会话才加载 worker、工具和提示词；
-  其它会话保持干净，工具面也更容易解释。
+- **按会话开关，不做全局挂载。** 只有用模型菜单开关开启的会话才加载 worker、
+  工具和提示词；其它会话保持干净，工具面也更容易解释。开关状态是会话日志里的一条专用模式记录
+  （开、关各追加一条，最后一条生效），不进模型上下文；旧会话没有这种记录时兼容读取
+  `/vibe-trading on|off` 历史。
 - **worker 是边界。** TypeScript 插件负责进程生命周期、JSON-RPC 结果到 DSH 工具的映射和输出规则；
   Python worker 负责 Vibe-Trading 注册表。
 - **数字必须能指回工具。** 行情、财报、计算值和派生指标都要能指回本会话的工具调用；价格必须带
@@ -128,7 +146,7 @@ pnpm verify:all   # 再加 docs/private/tools/pin/surface/worker/grounding
 pnpm verify:ci    # publish workflow 用的 Node 检查子集；CI 分步跑同样内容
 ```
 
-当前基线：**440/440** Node 测试、manifest 全部通过、`check_pin.mjs` 0 FAIL。Python 检查需要装有
+当前基线：**469/469** Node 测试、manifest 全部通过、`check_pin.mjs` 0 FAIL。Python 检查需要装有
 `vibe-trading-ai` 的 Python 环境（`uv sync` 生成 `.venv/`，或已安装的运行时 venv）；其中 `check:worker`
 还需要外网，`check:grounding` 与 `check:surface` 可离线运行，见
 [docs/development.md](docs/development.md) §2。CI 在 Linux 和 Windows 上运行 Node 部分，并在 Linux 上做
@@ -144,7 +162,7 @@ release plan 与 `npm pack --dry-run` 检查。
 | [AGENTS.md](AGENTS.md) | 跨会话交接：规则、环境、代码地图、调试 |
 | [docs/README.md](docs/README.md) | 文档索引与维护约定 |
 | [docs/architecture.md](docs/architecture.md) | 设计事实与组件边界 |
-| [docs/decisions.md](docs/decisions.md) | 已定设计决策（D1–D35） |
+| [docs/decisions.md](docs/decisions.md) | 已定设计决策（D1–D41） |
 | [docs/number-verification.md](docs/number-verification.md) | 数字核实机制与计算工具 |
 | [docs/data-sources.md](docs/data-sources.md) | 行情数据来源、失败原因与用户配置 |
 | [docs/backtest-workflow.md](docs/backtest-workflow.md) | 回测 run 结构、`config.json` 参数、策略契约与图表数据来源 |
@@ -156,8 +174,9 @@ release plan 与 `npm pack --dry-run` 检查。
 
 - **热重载会打断活跃 turn。** 启用/禁用/升级插件会 dispose 当前会话的工具，尽量在两轮之间操作。
   带激活意图的会话会自动恢复，但进行中的 turn 仍可能收到 `unknown tool`。
-- **`off` 只能在第一轮前用。** 开始对话后撤销工具会让历史里的调用变成 `unknown tool`，并作废提示词
-  缓存；需要不带 Vibe Trading 的会话就新建一个。
+- **模型菜单关闭只能在第一轮前用。** 开始对话后撤销工具会让历史里的调用变成 `unknown tool`，
+  并作废提示词缓存；模型菜单里的开关此时保持开启并禁用，需要不带 Vibe Trading 的会话就新建一个。
+  （开启不受此限制，对话中途也可开启，从下一步生效。）
 - **门禁通常需要 2–4 轮修正。** 数值密集回答会反复调用 `report_figures`；provenance 会要求写出
   草稿提到的每个 symbol 在本会话中的全部 observed 行情来源和币种（包括交叉核对/探测来源）。
   任何算术都不能用 `financial_rigor calc`/`quantlib_call` 的返回值冒充 `observed`；计算值必须

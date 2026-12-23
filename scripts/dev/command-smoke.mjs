@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * Exercise `/vibe-trading status | on | status | off` without a GUI.
+ * Exercise `/vibe-trading status | on | off` (the latter two refused) plus the
+ * host mode switch operation without a GUI.
  *
  * Builds a fake plugin context and a fake agent registry, then runs the same
  * command handler DSH calls. This covers config reading, worker start, tool
@@ -12,7 +13,7 @@
 
 process.env.VIBE_TRADING_HOME ??= `${process.env.USERPROFILE}\\.vibe-trading`
 
-const { apply } = await import('../../dist/index.js')
+const { apply, setSessionModeForDriver } = await import('../../dist/index.js')
 
 const registered = []
 const sections = []
@@ -53,7 +54,7 @@ const ctx = {
   },
 }
 
-apply(ctx, {})
+await apply(ctx, {})
 
 const command = commands.find((entry) => entry.name === 'vibe-trading')
 if (!command) {
@@ -142,7 +143,32 @@ if (followups <= before) {
 }
 console.log(`init: followups=${followups} (expected > ${before})`)
 
-await invoke('on')
+// Mode switching by command is temporarily disabled: these verbs must refuse
+// and leave the session untouched. The menu switch uses the test-driver hook.
+const onRefused = await invoke('on', { allowError: true })
+if (onRefused.kind !== 'error' || !onRefused.text.includes('模型菜单')) {
+  console.error('FAIL: /vibe-trading on must point at the model-menu switch')
+  process.exit(1)
+}
+const offRefused = await invoke('off', { allowError: true })
+if (offRefused.kind !== 'error' || !offRefused.text.includes('模型菜单')) {
+  console.error('FAIL: /vibe-trading off must point at the model-menu switch')
+  process.exit(1)
+}
+if (agentTools.length !== 0) {
+  console.error('FAIL: refused mode command changed the session tools')
+  process.exit(1)
+}
+
+const modeOn = await setSessionModeForDriver(agent, true)
+console.log(`\nmode helper on: ${JSON.stringify(modeOn)}`)
+if (modeOn.code === 'state-record-failed') {
+  // This standalone script has no real DSH Session for the plugin-record bridge.
+  console.log('note: fake agent has no DSH session, so only the fake mode record write was skipped')
+} else if (modeOn.ok !== true) {
+  console.error('FAIL: the host mode helper could not enable the fake session')
+  process.exit(1)
+}
 console.log(`\nregistered on agent: ${agentTools.map((tool) => tool.name).join(', ')}`)
 const section = sections[0]
 if (!section) {
@@ -155,9 +181,17 @@ if (!promptText.includes('## Available Vibe-Trading tools')) {
   console.error('FAIL: prompt section has no tool catalog')
   process.exit(1)
 }
-await invoke('on') // idempotent
+if (agentTools.length === 0) {
+  console.error('FAIL: the host mode helper did not register any tools')
+  process.exit(1)
+}
 await invoke('status')
-await invoke('off')
+const modeOff = await setSessionModeForDriver(agent, false)
+console.log(`\nmode helper off: ${JSON.stringify(modeOff)}`)
+if (modeOff.code !== 'state-record-failed' && modeOff.ok !== true) {
+  console.error('FAIL: the host mode helper could not disable the fake session')
+  process.exit(1)
+}
 console.log(`\nafter off: agent tools still registered = ${agentTools.length} (registrations happen once)`)
 console.log(`followups: ${followups}`)
 const status = await invoke('status')

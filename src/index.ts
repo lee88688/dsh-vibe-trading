@@ -5,9 +5,13 @@
  * guidance to the *current* session on demand:
  *
  *   /vibe-trading init     create the Python env + config under ~/.vibe-trading/dsh
- *   /vibe-trading on       start/reuse the Python worker, register tools + prompt
- *   /vibe-trading off      dispose this session's registrations
  *   /vibe-trading status   environment / worker / session state
+ *   /vibe-trading config   read or write profile settings
+ *
+ * The per-session on/off switch lives in the model menu. The legacy `on` and
+ * `off` command verbs are intentionally disabled for now: DSH always records
+ * a visible command/run + command/done transcript, which reads like stale
+ * state after a later switch change. They return a hint without changing mode.
  *
  * The tool block is fixed at activation, so the provider prefix cache stays warm;
  * tool signatures and skill bodies are fetched on demand and appended.
@@ -50,9 +54,11 @@ import { pluginLog, pluginLogNow } from './lib/log.js'
 import { registerVibeProjection } from './lib/vibe-state.js'
 import { resolveRunsRoot } from './lib/chart/build.js'
 import { registerChartRoute } from './lib/chart/route.js'
+import { registerModeRoute } from './lib/mode-route.js'
 import { appendGateRecord } from './lib/gate-record.js'
 import { activationIntent, shouldRestoreOnCreation } from './lib/activation-intent.js'
-import { advertisedToolNames, credentialGatedOff, filterToolsets, surfaceReport } from './lib/surface.js'
+import { appendModeRecord, lastModeRecordFromEvents } from './lib/session-mode.js'
+import { credentialGatedOff, filterToolsets, surfaceReport } from './lib/surface.js'
 import { parseInitFlags } from './lib/init-flags.js'
 import {
   CONFIG_ENTRY_ID,
@@ -66,6 +72,23 @@ import {
 
 export const name = 'dsh-vibe-trading'
 export const inject = ['commands', 'tools']
+
+/**
+ * Test-driver bridge to the same host operation as the model-menu switch.
+ *
+ * The user-facing `/vibe-trading on|off` verbs are disabled, but real-session
+ * tests still need a way to enable one agent without writing a command
+ * transcript. `dsh-vt-test-driver` (test-only, sibling package in this repo)
+ * calls this hook instead. It is not a remote API and not exposed to the model.
+ */
+let modeSwitchForDriver: ((agent: any, enabled: boolean) => Promise<any>) | undefined
+
+export async function setSessionModeForDriver(agent: any, enabled: boolean): Promise<any> {
+  if (modeSwitchForDriver === undefined) {
+    return { ok: false, code: 'unavailable', message: 'Vibe Trading 开关尚未就绪' }
+  }
+  return modeSwitchForDriver(agent, enabled)
+}
 
 /**
  * Loader config schema for this plugin row.
@@ -181,21 +204,21 @@ export function extractAssistantText(payload: any): string | null {
 /**
  * Whether one agent's session has already started a conversation.
  *
- * `/vibe-trading off` is only meaningful before the first turn: once the model
+ * Turning the model-menu switch off is only meaningful before the first turn: once the model
  * has seen the Vibe-Trading tools, the history keeps calling them, so removing
  * the registrations afterwards leaves dead tool calls (`UNKNOWN_TOOL`) and
  * invalidates the provider prefix cache for no user benefit.
  *
  * Reads committed events through `ctx.agents.turnBoundaryOf(session)`. Any
- * absent API or unreadable session answers `false`, which keeps `off` available
- * instead of turning a probe failure into a refusal.
+ * absent API or unreadable session answers `false`, which keeps switching off
+ * available instead of turning a probe failure into a refusal.
  */
 /**
  * Read the `agents` service without declaring a hard dependency on it.
  *
  * The plugin's `inject` list is `['commands', 'tools']`; Cordis throws on direct
  * property access to a non-injected service, so this optional lookup keeps the
- * session-start probe (and therefore `off`) working on hosts without `agents`.
+ * session-start probe (and therefore the switch's off rule) working on hosts without `agents`.
  */
 function optionalAgents(ctx: any): any {
   return optionalService(ctx, 'agents')
@@ -419,6 +442,33 @@ export async function apply(ctx: PluginContext, pluginConfig: PluginConfig = {})
     }
   }
 
+  /**
+   * Write the dedicated mode record only when the last one differs. Returns
+   * false when the host record bridge is unavailable or the append fails; the
+   * caller reports that instead of pretending the durable state changed.
+   */
+  async function recordSessionMode(agent: any, enabled: boolean): Promise<boolean> {
+    const target = enabled ? 'on' : 'off'
+    try {
+      const current = lastModeRecordFromEvents(agent?.session?.snapshotEvents?.() ?? [])
+      if (current === target) return true
+    } catch {
+      /* an unreadable log still gets the append attempt below */
+    }
+    const recorded = await appendModeRecord(agent?.session, enabled, (line) => pluginLogNow(`mode record: ${line}`, env))
+    if (!recorded) return false
+    try {
+      // Match the built-in team-mode switch: confirm the append reached the
+      // session store before reporting success to the caller.
+      const sessions = optionalService(ctx, 'sessions')
+      if (typeof sessions?.flush === 'function') await sessions.flush(agent.session)
+    } catch (error: any) {
+      pluginLogNow(`mode record flush failed: ${error?.message ?? error}`, env)
+      return false
+    }
+    return true
+  }
+
   function getWorker(cfg: any): WorkerClient {
     // The monkey-patch path is a profile setting, so read it live: a change
     // takes effect the next time the worker process is (re)started.
@@ -470,7 +520,7 @@ export async function apply(ctx: PluginContext, pluginConfig: PluginConfig = {})
           : floorAbovePin
             ? `注意：minimumVersion ${minimumVersion()} 高于已验证 pin ${pinned}，固定模式已拒绝；如需固定版本请把 minimumVersion 调回 ≤ ${pinned}。`
             : '注意：这次装的是插件未验证过的版本，工具目录可能与快照不同。如需回退到固定版本，运行 /vibe-trading init --pinned。',
-        '请用一句话告诉用户"可以了"，并提醒他执行 /vibe-trading on 激活当前会话；如果用户还想做金融任务，直接继续。',
+        '请用一句话告诉用户"可以了"，并提醒他点击输入框右下角的模型名称打开模型菜单，在「Vibe Trading」开关开启当前会话；如果用户还想做金融任务，直接继续。',
       ]
         .filter(Boolean)
         .join('\n')
@@ -537,10 +587,11 @@ export async function apply(ctx: PluginContext, pluginConfig: PluginConfig = {})
   try {
     ctx.commands.register({
     name: 'vibe-trading',
-    description: 'Vibe Trading：init 初始化环境 | on 激活当前会话 | off 取消激活 | status 状态 | config 查看/修改配置',
-    input: { hint: 'init [--latest|--pinned|--force] | on | off | status | config [get <key> | set <key> <value>]' },
-    // Record the raw input so the client chip projection can tell on from off.
-    recordInput: true,
+      description: 'Vibe Trading：init 环境 | status 状态 | config 配置（开启/关闭用输入框右下角模型菜单里的 Vibe Trading 开关）',
+      input: { hint: 'init [--latest|--pinned|--force] | status | config [get <key> | set <key> <value>]' },
+    // Mode changes are recorded as dedicated mode records (see session-mode.ts);
+    // command args no longer need to be replayed from the command log.
+    recordInput: false,
     async handler(inv: CommandInvocation) {
       const tokens = splitArgs(inv.rawInput)
       const verb = (tokens[0] ?? '').toLowerCase() || 'status'
@@ -549,10 +600,16 @@ export async function apply(ctx: PluginContext, pluginConfig: PluginConfig = {})
       try {
         if (verb === 'status') return { kind: 'success', text: await statusText(inv) }
         if (verb === 'init') return await initCommand(inv, tokens.slice(1))
-        if (verb === 'on') return await onCommand(inv)
-        if (verb === 'off') return await offCommand(inv)
+        if (verb === 'on' || verb === 'off') {
+          return {
+            kind: 'error',
+            text:
+              'Vibe Trading 的开启/关闭已移到模型菜单：点击输入框右下角的模型名称 → Vibe Trading → 开关。' +
+              '命令方式暂时关闭，本次没有改变会话模式。',
+          }
+        }
         if (verb === 'config') return await configCommand(inv, inv.rawInput)
-        return { kind: 'error', text: '用法：/vibe-trading init [--latest|--pinned|--force] | on | off | status | config [get <key> | set <key> <value>]' }
+        return { kind: 'error', text: '用法：/vibe-trading init [--latest|--pinned|--force] | status | config [get <key> | set <key> <value>]。开启/关闭请用模型菜单 → Vibe Trading 开关。' }
       } catch (error: any) {
         pluginLogNow(`command failed: ${arg} -> ${error?.message ?? error}`, env)
         return { kind: 'error', text: `vibe-trading ${arg} 失败：${error?.message ?? error}` }
@@ -615,6 +672,23 @@ export async function apply(ctx: PluginContext, pluginConfig: PluginConfig = {})
   void registerVibeProjection(ctx, { runsRoot: chartRunsRoot, cwd: chartCwd }).then((handle) => {
     pluginLogNow(handle ? 'apply: vibeTrading projection registered' : 'apply: vibeTrading projection unavailable', env)
   })
+
+  // Host entry point for the model-menu switch. Same carrier-neutral Fetch
+  // channel as the chart route; a failed registration only disables the switch
+  // and never affects the command entry points.
+  try {
+    const requested = registerModeRoute(ctx, {
+      getAgent: (sessionId) => optionalAgents(ctx)?.get?.(sessionId),
+      setMode: (agent, enabled) => switchSessionMode(agent, enabled),
+      log: (line) => pluginLogNow(`apply: ${line}`, env),
+    })
+    pluginLogNow(
+      `apply: mode route ${requested ? 'registration requested' : 'skipped (connection inject unavailable)'}`,
+      env,
+    )
+  } catch (error: any) {
+    pluginLogNow(`apply: mode route registration failed: ${error?.message ?? error}`, env)
+  }
 
   // Auto-restore has two entry points and no lazy one: `apply()` scans agents
   // that are already live (reload/upgrade), and `agent/created` covers every
@@ -773,8 +847,10 @@ export async function apply(ctx: PluginContext, pluginConfig: PluginConfig = {})
       `profile 设置: ${CONFIG_ENTRY_ID} 行（插件页 → 配置）· skills.mode=${snapshot.skills.mode}`,
       `本会话: ${session.active ? `已激活（${session.toolCount} 个工具，已加载 ${session.loadedTools.length} 个）` : '未激活'}`,
       session.active && sessionHasStarted(inv.agent, optionalAgents(ctx))
-        ? '关闭方式: 已开始对话，禁止 /vibe-trading off（如需不带 Vibe Trading，请新建会话）'
-        : '',
+        ? '关闭方式: 已开始对话，模型菜单里的 Vibe Trading 开关保持开启但禁用（如需不带 Vibe Trading，请新建会话）'
+        : session.active
+          ? '关闭方式: 模型菜单 → Vibe Trading → 关闭开关（开始对话前可用）'
+          : '开启方式: 模型菜单 → Vibe Trading → 打开开关（点击输入框右下角的模型名称）',
       lastSurface && !lastSurface.ok
         ? `工具面漂移: worker 缺少 ${lastSurface.missing.length} 个目录工具（${lastSurface.missing.slice(0, 5).join(', ')}${lastSurface.missing.length > 5 ? '…' : ''}）；可能是未验证的 vibe-trading-ai 版本`
         : '',
@@ -784,7 +860,7 @@ export async function apply(ctx: PluginContext, pluginConfig: PluginConfig = {})
     return lines.join('\n')
   }
 
-  /** Warm the worker in the background so the next /vibe-trading on is fast. */
+  /** Warm the worker in the background so the next enable from the switch is fast. */
   async function warmWorker(cfg: any) {
     try {
       const client = await ensureWorker(cfg)
@@ -835,14 +911,14 @@ export async function apply(ctx: PluginContext, pluginConfig: PluginConfig = {})
             `- vibe-trading-ai ${verification.version}（策略 ${cfgMode === 'latest' ? '跟随最新' : '固定版本'}；${state}）`,
             `- config: ${configPath(env)}`,
             `- 报告: ${path.join(resolveVibeHome(env), 'dsh', 'init-report.json')}`,
-            '请用一句话告诉用户"可以了"，并提醒他执行 /vibe-trading on 激活当前会话。',
+            '请用一句话告诉用户"可以了"，并提醒他点击输入框右下角的模型名称打开模型菜单，在「Vibe Trading」开关开启当前会话。',
           ].join('\n'),
         )
         return {
           kind: 'success',
           text:
             `环境已就绪：vibe-trading-ai ${verification.version}（${verification.verified ? '已验证' : '未验证'}；` +
-            `${configPath(env)}）。${handed ? '结果已交给当前会话的 agent。' : '用 /vibe-trading on 激活当前会话。'}`,
+            `${configPath(env)}）。${handed ? '结果已交给当前会话的 agent。' : '在模型菜单 → Vibe Trading 开关开启当前会话。'}`,
         }
       }
       const result = await runInstall({
@@ -1033,22 +1109,40 @@ export async function apply(ctx: PluginContext, pluginConfig: PluginConfig = {})
     return promise
   }
 
-  async function onCommand(inv: CommandInvocation) {
-    const agentId = String(inv.agent?.id ?? 'session')
+  /**
+   * Enable one session and record the mode. Used by the model-menu switch;
+   * activation itself is unchanged.
+   */
+  async function enableSession(agent: any): Promise<{ kind: 'success' | 'error'; text: string; recorded?: boolean }> {
+    const agentId = String(agent?.id ?? 'session')
     if (sessions.has(agentId)) {
       const state = sessionStatus({ agentId, sessions })
-      return { kind: 'success', text: `当前会话已激活（${state.toolCount} 个工具）。` }
+      const recorded = await recordSessionMode(agent, true)
+      return {
+        kind: 'success',
+        text:
+          `Vibe Trading 已开启（当前会话已激活，${state.toolCount} 个工具）。` +
+          (recorded ? '' : '\n注意：模式状态记录写入失败，重启后可能无法自动恢复。'),
+        recorded,
+      }
     }
     try {
-      const activated = await activateAgent(inv.agent)
-      if (!activated.result) return { kind: 'success', text: '当前会话已激活 Vibe Trading。' }
-      const { result, tools, skills, toolsets, gatedOff } = activated
+      const activated = await activateAgent(agent)
+      const recorded = await recordSessionMode(agent, true)
+      if (!activated.result) {
+        return {
+          kind: 'success',
+          text:
+            'Vibe Trading 已开启（当前会话已激活）。' +
+            (recorded ? '' : '\n注意：模式状态记录写入失败，重启后可能无法自动恢复。'),
+          recorded,
+        }
+      }
+      const { result, toolsets, gatedOff } = activated
       const lines = [
         result.failedCount > 0
-          ? `Vibe Trading 部分激活：${result.toolCount} 个工具注册成功，${result.failedCount} 个失败`
-          : `Vibe Trading 已激活：${result.toolCount} 个工具（${result.coreTools.length + (result.localToolCount ?? 0)} 常驻 + 4 网关）`,
-        `工具目录 ${advertisedToolNames(toolsets).size + (result.localToolCount ?? 0)} 个` +
-          `（${Object.keys(toolsets.groups ?? {}).length} 个工具组；worker 共 ${tools.length} 个）、技能 ${skills.length} 个`,
+          ? `Vibe Trading 部分开启：${result.toolCount} 个工具注册成功，${result.failedCount} 个失败`
+          : `Vibe Trading 已开启（${result.toolCount} 个工具）`,
         gatedOff?.length
           ? `凭据未配、未暴露：${gatedOff
               .map((name) => `${name}（${toolsets.credentialGated?.[name] ?? '需要凭据'}）`)
@@ -1066,18 +1160,23 @@ export async function apply(ctx: PluginContext, pluginConfig: PluginConfig = {})
           : '',
         result.missingCore?.length ? `注意：worker 缺少常驻工具 ${result.missingCore.join(', ')}` : '',
         result.failedCount > 0 ? `注册失败：${result.failures.slice(0, 3).join('; ')}` : '',
-        '用 vt_load_tools 加载工具组，用 vt_call 调用；/vibe-trading off 关闭。',
+        recorded ? '' : '注意：模式状态记录写入失败，重启后可能无法自动恢复。',
+        '详情用 /vibe-trading status 查看；关闭需在会话开始对话前。',
       ].filter(Boolean)
-      return { kind: 'success', text: lines.join('\n') }
+      return { kind: 'success', text: lines.join('\n'), recorded }
     } catch (error: any) {
-      return { kind: 'error', text: `vibe-trading on 失败：${error?.message ?? error}` }
+      return { kind: 'error', text: `开启 Vibe Trading 失败：${error?.message ?? error}` }
     }
   }
 
-  async function offCommand(inv: CommandInvocation) {
-    const agentId = String(inv.agent?.id ?? 'session')
-    if (sessionHasStarted(inv.agent, optionalAgents(ctx))) {
-      pluginLogNow(`command off refused: session already started (${agentId})`, env)
+  /**
+   * Disable one session, keeping the original rule: only before the first
+   * turn. Used by the model-menu switch.
+   */
+  async function disableSession(agent: any): Promise<{ kind: 'success' | 'error'; text: string; recorded?: boolean }> {
+    const agentId = String(agent?.id ?? 'session')
+    if (sessionHasStarted(agent, optionalAgents(ctx))) {
+      pluginLogNow(`disable refused: session already started (${agentId})`, env)
       return {
         kind: 'error',
         text:
@@ -1087,8 +1186,34 @@ export async function apply(ctx: PluginContext, pluginConfig: PluginConfig = {})
       }
     }
     const result = await deactivate({ agentId, sessions })
-    if (!result.wasActive) return { kind: 'success', text: '当前会话未激活 Vibe Trading。' }
-    return { kind: 'success', text: `已取消激活（撤销 ${result.disposed} 项注册）。` }
+    const recorded = await recordSessionMode(agent, false)
+    const note = recorded ? '' : '\n注意：模式状态记录写入失败。'
+    if (!result.wasActive) return { kind: 'success', text: `当前会话未激活 Vibe Trading。${note}`, recorded }
+    return { kind: 'success', text: `已关闭 Vibe Trading（撤销 ${result.disposed} 项注册）。${note}`, recorded }
+  }
+
+  /**
+   * Host outcome for the model-menu switch. Success is only reported after the
+   * activation/deactivation succeeded AND the mode record was persisted; the
+   * UI reports failures through its toast instead of flipping the switch.
+   */
+  async function switchSessionMode(agent: any, enabled: boolean) {
+    const result = enabled ? await enableSession(agent) : await disableSession(agent)
+    if (result.kind !== 'success') {
+      const message = String(result.text)
+      return { ok: false, enabled: !enabled, code: enabled ? 'enable-failed' : 'session-started', message }
+    }
+    if (result.recorded === false) {
+      return {
+        ok: false,
+        enabled: !enabled,
+        code: 'state-record-failed',
+        message: enabled
+          ? 'Vibe Trading 已激活，但模式状态记录写入失败，无法保存开关状态。'
+          : 'Vibe Trading 已停用，但模式状态记录写入失败，无法保存开关状态。',
+      }
+    }
+    return { ok: true, enabled }
   }
 
   /** Restore every already-live agent whose log says `on` (plugin reload). */
@@ -1107,6 +1232,12 @@ export async function apply(ctx: PluginContext, pluginConfig: PluginConfig = {})
       pluginLogNow(`auto-restore scan unavailable: ${error?.message ?? error}`, env)
     }
   }
+
+  const driverSwitch = switchSessionMode
+  modeSwitchForDriver = driverSwitch
+  ctx.effect?.(() => () => {
+    if (modeSwitchForDriver === driverSwitch) modeSwitchForDriver = undefined
+  })
 
   void workDir
   await restoreLiveAgents()

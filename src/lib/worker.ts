@@ -391,7 +391,7 @@ export class WorkerClient {
   }
 
   #requestOnce(method: string, params: any, options: any = {}) {
-    if (!this.ready) return Promise.reject(new Error('worker 未运行，请先执行 /vibe-trading on'))
+    if (!this.ready) return Promise.reject(new Error('worker 未运行，请在模型菜单 → Vibe Trading 中开启当前会话后再试'))
     this.#touchIdleTimer()
     const id = ++this.seq
     const timeoutMs = options.timeoutMs ?? this.cfg?.worker?.defaultTimeoutMs ?? 120_000

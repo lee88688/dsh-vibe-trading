@@ -1,36 +1,17 @@
 /**
  * Activation intent derived from the durable session log.
  *
- * `/vibe-trading on|off` is registered with `recordInput: true`, so every
- * invocation is a `command/run` event in the session itself. That log is the
- * single source of truth for auto-restore: no side-car state file is needed,
- * and a session restored after a plugin reload / host restart already carries
- * the intent.
- *
- * Last-wins: an early `on` followed by `off` before the first turn must not
- * auto-activate. Once a turn has started, `off` is refused by the command
- * handler (`sessionHasStarted`), but the refused invocation still commits its
- * `command/run` input — so an `off` that appears after the first `turn/start`
- * must be ignored, or a reload would silently drop a session the user never
- * turned off.
+ * The dedicated mode record (`plugin:dsh-vibe-trading/mode`) is the state
+ * source: the menu switch appends one, last record wins. Sessions written
+ * before that record existed fall back to the
+ * legacy `command/run` history (`on` before the first turn, `off` only before
+ * it). No side-car state file is needed; resume, fork and plugin reload read
+ * the same log.
  */
+import { effectiveModeFromEvents } from './session-mode.js'
+
 export function activationIntentFromEvents(events: readonly any[]): boolean {
-  let intent = false
-  let started = false
-  for (const event of events ?? []) {
-    if (!event) continue
-    if (event.type === 'turn/start') {
-      started = true
-      continue
-    }
-    if (event.type !== 'command/run') continue
-    const data = event.data ?? {}
-    if (data.name !== 'vibe-trading') continue
-    const word = String(data.args ?? '').trim().toLowerCase().split(/\s+/)[0] ?? ''
-    if (word === 'on') intent = true
-    else if (word === 'off' && !started) intent = false
-  }
-  return intent
+  return effectiveModeFromEvents(events) === 'on'
 }
 
 /** Fold the live Session's log; a session without a readable log has no intent. */

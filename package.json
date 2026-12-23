@@ -2,7 +2,7 @@
   "name": "@monsterlee/dsh-vibe-trading",
   "version": "0.6.0",
   "license": "MIT",
-  "description": "Run Vibe-Trading's finance research tools, skills, and number-verification discipline inside DeepSeek Harness (DSH runs the agent loop).",
+  "description": "Run Vibe-Trading's finance research tools, skills, and number-verification discipline inside DeepSeek Harness (DSH runs the agent loop). Enable per session via the Vibe Trading switch in the DSH model menu.",
   "keywords": [
     "deepseek-harness",
     "dsh",
@@ -101,9 +101,13 @@
     "client": {
       "platform": "web",
       "immediately": true,
+      "external": [
+        "@deepseek-ai/dsh-client-ui-primitives/client"
+      ],
       "inject": [
         "@deepseek-ai/dsh-client-ui-conversation",
         "@deepseek-ai/dsh-client-ui-chat",
+        "@deepseek-ai/dsh-client-ui-primitives",
         "@deepseek-ai/dsh-client-ui-sidebar-right",
         "@deepseek-ai/dsh-client-ui-settings"
       ]

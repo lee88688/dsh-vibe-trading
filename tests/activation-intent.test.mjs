@@ -4,6 +4,11 @@ import assert from 'node:assert/strict'
 import { activationIntent, activationIntentFromEvents, shouldRestoreOnCreation } from '../dist/lib/activation-intent.js'
 
 const command = (word) => ({ type: 'command/run', data: { name: 'vibe-trading', args: ` ${word}` } })
+const modeRecord = (enabled) => ({
+  type: 'plugin:dsh-vibe-trading/mode',
+  ignorable: true,
+  data: { v: 1, enabled },
+})
 
 test('an on command is the auto-restore intent', () => {
   assert.equal(activationIntentFromEvents([command('on')]), true)
@@ -86,4 +91,36 @@ test('a brand-new session carries no intent, so the guard never suppresses it', 
   const fresh = { header: { isSeeded: false }, snapshotEvents: () => [] }
   assert.equal(activationIntent(fresh), false)
   assert.equal(shouldRestoreOnCreation('startup', false), false)
+})
+
+// --- dedicated mode records ------------------------------------------------
+test('mode records restore on/off intent and the last record wins', () => {
+  assert.equal(activationIntentFromEvents([modeRecord(true)]), true)
+  assert.equal(activationIntentFromEvents([modeRecord(true), modeRecord(false)]), false)
+  assert.equal(activationIntentFromEvents([modeRecord(false), modeRecord(true)]), true)
+})
+
+test('a dedicated mode record overrides legacy command records in both directions', () => {
+  const turn = { type: 'turn/start', data: { turn: 1 } }
+  assert.equal(activationIntentFromEvents([command('on'), modeRecord(false), command('on')]), false)
+  assert.equal(activationIntentFromEvents([command('off'), modeRecord(true), command('off'), turn]), true)
+})
+
+test('malformed mode records fall back to the legacy command intent', () => {
+  const bad = [
+    { type: 'plugin:dsh-vibe-trading/mode', ignorable: true, data: { v: 2, enabled: false } },
+    { type: 'plugin:dsh-vibe-trading/mode', ignorable: true, data: { v: 1, enabled: 'yes' } },
+    { type: 'plugin:dsh-vibe-trading/mode', data: { v: 1, enabled: false } },
+  ]
+  assert.equal(activationIntentFromEvents([command('on'), ...bad]), true)
+  assert.equal(activationIntentFromEvents([command('off'), ...bad]), false)
+})
+
+test('a seeded fork inherits the on state from a mode record', () => {
+  const fork = {
+    header: { isSeeded: true, delegationDepth: 0 },
+    snapshotEvents: () => [modeRecord(true)],
+  }
+  assert.equal(activationIntent(fork), true)
+  assert.equal(shouldRestoreOnCreation('startup', fork.header.isSeeded), true)
 })

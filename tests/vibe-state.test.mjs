@@ -12,6 +12,11 @@ import {
 
 const definition = () => vibeProjectionDefinition()
 const command = (word) => ({ type: 'command/run', data: { name: 'vibe-trading', args: word } })
+const modeRecord = (enabled) => ({
+  type: 'plugin:dsh-vibe-trading/mode',
+  ignorable: true,
+  data: { v: 1, enabled },
+})
 const turnStart = (turn) => ({ type: 'turn/start', data: { turn } })
 const userText = (text) => ({
   type: 'user/message',
@@ -25,11 +30,61 @@ test('the projection key is stable', () => {
 test('activation folds on and off command intents', () => {
   const unit = definition()
   let state = unit.init()
-  assert.deepEqual(unit.wire.view(state), { requested: null, gate: {}, backtests: {} })
+  assert.deepEqual(unit.wire.view(state), { requested: null, started: false, gate: {}, backtests: {} })
   state = unit.apply(state, command('on'))
   assert.equal(state.requested, 'on')
   state = unit.apply(state, command('off'))
   assert.equal(state.requested, 'off')
+})
+
+test('the dedicated mode record is the state source and the last one wins', () => {
+  const unit = definition()
+  let state = unit.apply(unit.init(), modeRecord(true))
+  assert.equal(unit.wire.view(state).requested, 'on')
+  state = unit.apply(state, modeRecord(false))
+  assert.equal(unit.wire.view(state).requested, 'off')
+  state = unit.apply(state, modeRecord(true))
+  assert.equal(unit.wire.view(state).requested, 'on')
+})
+
+test('once a mode record exists legacy command records cannot change the state', () => {
+  const unit = definition()
+  let state = unit.apply(unit.init(), command('on'))
+  state = unit.apply(state, modeRecord(false))
+  state = unit.apply(state, command('on'))
+  state = unit.apply(state, turnStart(1))
+  state = unit.apply(state, command('off'))
+  assert.equal(unit.wire.view(state).requested, 'off')
+
+  let other = unit.apply(unit.init(), command('off'))
+  other = unit.apply(other, modeRecord(true))
+  other = unit.apply(other, turnStart(1))
+  other = unit.apply(other, command('off'))
+  assert.equal(unit.wire.view(other).requested, 'on')
+})
+
+test('malformed or foreign mode records never flip the state', () => {
+  const unit = definition()
+  let state = unit.apply(unit.init(), command('on'))
+  for (const bad of [
+    { type: 'plugin:dsh-vibe-trading/mode', ignorable: true, data: { v: 2, enabled: false } },
+    { type: 'plugin:dsh-vibe-trading/mode', ignorable: true, data: { v: 1, enabled: 'false' } },
+    { type: 'plugin:dsh-vibe-trading/mode', data: { v: 1, enabled: false } },
+    { type: 'plugin:another-plugin/mode', ignorable: true, data: { v: 1, enabled: false } },
+  ]) {
+    state = unit.apply(state, bad)
+    assert.equal(unit.wire.view(state).requested, 'on')
+  }
+})
+
+test('the view marks a session as started from its first turn and keeps it started', () => {
+  const unit = definition()
+  let state = unit.apply(unit.init(), modeRecord(true))
+  assert.equal(unit.wire.view(state).started, false)
+  state = unit.apply(state, turnStart(1))
+  assert.equal(unit.wire.view(state).started, true)
+  state = unit.apply(state, turnEnd(1))
+  assert.equal(unit.wire.view(state).started, true)
 })
 
 test('a post-turn off is the refused one, so the chip keeps the on intent', () => {
@@ -561,7 +616,7 @@ test('registerVibeProjection passes runsRoot/cwd and tolerates missing or failin
   assert.equal(await registerVibeProjection(ctx, { runsRoot, cwd: base }), handle)
   assert.ok(definitionSeen !== null)
   assert.equal(definitionSeen.key, VIBE_PROJECTION_KEY)
-  assert.equal(definitionSeen.stateVersion, 6)
+  assert.equal(definitionSeen.stateVersion, 7)
   // The registered definition resolves a relative run_dir against the cwd.
   let state = definitionSeen.apply(definitionSeen.init(), turnStart(1))
   state = definitionSeen.apply(state, callEvent(1, 'c1', { run_dir: 'runs/session-1/alpha' }))

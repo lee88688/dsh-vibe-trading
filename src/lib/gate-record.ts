@@ -105,7 +105,7 @@ export function gateRecordOf(event: any): GatePanel | null {
   return panel
 }
 
-type AppendPluginRecord = (session: any, type: string, data: unknown) => number | Promise<number>
+export type AppendPluginRecord = (session: any, type: string, data: unknown) => number | Promise<number>
 
 /** Probe order: the current home first, then the pre-0.2.3 home. */
 const APPEND_RECORD_SPECIFIERS = [
@@ -177,12 +177,12 @@ export async function resolveAppendPluginRecord(
       continue
     }
     if (typeof append === 'function') {
-      if (failures.length > 0) note(`gate record bridge: using ${specifier} after ${failures.join('; ')}`)
+      if (failures.length > 0) note(`plugin record bridge: using ${specifier} after ${failures.join('; ')}`)
       return append as AppendPluginRecord
     }
     failures.push(`${specifier} has no appendPluginRecord export`)
   }
-  note(`gate record bridge unavailable: ${failures.join('; ')}`)
+  note(`plugin record bridge unavailable: ${failures.join('; ')}`)
   return null
 }
 
@@ -194,7 +194,7 @@ function loadAppendPluginRecord(log?: (line: string) => void): Promise<AppendPlu
       try {
         const anchor = process.argv[1]
         if (!anchor) {
-          log?.('gate record bridge unavailable: no host entry module (process.argv[1])')
+          log?.('plugin record bridge unavailable: no host entry module (process.argv[1])')
           return null
         }
         const hostRequire = createRequire(realHostEntry(anchor))
@@ -209,7 +209,7 @@ function loadAppendPluginRecord(log?: (line: string) => void): Promise<AppendPlu
         // Never let the bridge reject: `wireAnswerGate` treats a throw from the
         // record step as "skip the gate", which would drop the disclosure too.
         try {
-          log?.(`gate record bridge unavailable: ${error?.message ?? error}`)
+          log?.(`plugin record bridge unavailable: ${error?.message ?? error}`)
         } catch {
           /* logging must never break the gate */
         }
@@ -221,11 +221,44 @@ function loadAppendPluginRecord(log?: (line: string) => void): Promise<AppendPlu
 }
 
 /**
+ * Append one ignorable plugin record to the live session. Returns false when
+ * the host bridge is unavailable or the append fails; callers decide their
+ * own degradation.
+ *
+ * `loadBridge` is injectable for tests; production uses the cached host probe.
+ */
+export async function appendPluginRecordSafely(
+  session: any,
+  type: string,
+  data: unknown,
+  log?: (line: string) => void,
+  loadBridge: () => Promise<AppendPluginRecord | null> = () => loadAppendPluginRecord(log),
+  label = 'plugin record',
+): Promise<boolean> {
+  if (!session) return false
+  let append: AppendPluginRecord | null
+  try {
+    append = await loadBridge()
+  } catch (error: any) {
+    log?.(`${label} bridge unavailable: ${error?.message ?? error}`)
+    return false
+  }
+  if (!append) return false
+  try {
+    // The 0.3.0 host returns synchronously; awaiting also covers a future
+    // async implementation instead of leaving a rejection unhandled.
+    await append(session, type, data)
+    return true
+  } catch (error: any) {
+    log?.(`${label} append failed: ${error?.message ?? error}`)
+    return false
+  }
+}
+
+/**
  * Append the panel record to the live session. Returns false when the host
  * bridge is unavailable or the append fails, in which case the caller must
  * keep the detailed disclosure text as the data source.
- *
- * `loadBridge` is injectable for tests; production uses the cached host probe.
  */
 export async function appendGateRecord(
   session: any,
@@ -233,22 +266,5 @@ export async function appendGateRecord(
   log?: (line: string) => void,
   loadBridge: () => Promise<AppendPluginRecord | null> = () => loadAppendPluginRecord(log),
 ): Promise<boolean> {
-  if (!session) return false
-  let append: AppendPluginRecord | null
-  try {
-    append = await loadBridge()
-  } catch (error: any) {
-    log?.(`gate record bridge unavailable: ${error?.message ?? error}`)
-    return false
-  }
-  if (!append) return false
-  try {
-    // The 0.3.0 host returns synchronously; awaiting also covers a future
-    // async implementation instead of leaving a rejection unhandled.
-    await append(session, GATE_RECORD_TYPE, panel)
-    return true
-  } catch (error: any) {
-    log?.(`gate record append failed: ${error?.message ?? error}`)
-    return false
-  }
+  return appendPluginRecordSafely(session, GATE_RECORD_TYPE, panel, log, loadBridge, 'gate record')
 }

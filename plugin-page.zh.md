@@ -6,8 +6,13 @@
 
 ## 激活与会话
 
-- 新会话执行 `/vibe-trading on`：注册 10 个会话级工具（6 常驻 + 4 网关），并把领域提示词注入当前会话。
-- `/vibe-trading status` 查看环境、worker、数字门禁和本会话状态；`/vibe-trading off` 只在会话开始对话前可用。
+- **开关入口**：点击输入框右下角的模型名称（如 `DeepSeek V4.1 Flash group`）→ 模型菜单 →
+  「Vibe Trading 关闭/开启 ›」→ 在详情面板里切换 Switch。入口在「智能体团队协作」下方；只影响当前会话。
+- 开启后注册 10 个会话级工具（6 常驻 + 4 网关），并把领域提示词注入当前会话。
+- `/vibe-trading status` 查看环境、worker、数字门禁和本会话状态。开始对话后不能关闭；需要不带
+  Vibe Trading 的会话请新建一个。
+- `/vibe-trading on` / `/vibe-trading off` 命令暂时停用（会提示改用模型菜单开关，不改变会话模式）；
+  旧会话里的历史命令仅用于兼容恢复。
 - 首次使用先跑 `/vibe-trading init` 建 Python 环境（1–2 分钟；已就绪时幂等）。
 
 ## 本页「配置」

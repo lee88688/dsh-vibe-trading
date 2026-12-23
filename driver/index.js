@@ -2,7 +2,8 @@
  * dsh-vt-test-driver — test-only session driver for dsh-vibe-trading.
  *
  * Creates a real root Agent/Session in the running profile (visible in the
- * desktop GUI), optionally executes `/vibe-trading on` against it, and sends a
+ * desktop GUI), optionally enables Vibe Trading through the same host mode
+ * operation as the model-menu switch (no command transcript), and sends a
  * prompt so the same session can be observed by the user and audited from its
  * session log / grounding artifacts.
  *
@@ -12,6 +13,8 @@
  * sessions disappear from the sidebar until reopened; `dispose` removes the
  * session (the Agent handle contract does that).
  */
+
+import { setSessionModeForDriver } from '../dist/index.js'
 
 export const name = 'dsh-vt-test-driver'
 
@@ -131,9 +134,9 @@ export function apply(ctx, config = {}) {
     name: 'vt_test_session',
     description:
       'Testing only: create or drive a real DSH session in this desktop profile. ' +
-      'start = create a new session (optionally run /vibe-trading on and send a prompt, then wait for idle); ' +
+      'start = create a new session (optionally enable Vibe Trading through the model-menu mode operation and send a prompt, then wait for idle); ' +
       'send = send another prompt to an existing test session; command = execute a slash command against an existing ' +
-      'test session (e.g. "/vibe-trading off"); resume = load a stored session to prove it still opens; ' +
+      'test session (e.g. "/vibe-trading status"); resume = load a stored session to prove it still opens; ' +
       'fork = create a seeded fork of a live test session (source=startup + isSeeded) to exercise fork auto-restore; ' +
       'status = list live test sessions; dispose = tear one down.',
     parameters: {
@@ -145,7 +148,7 @@ export function apply(ctx, config = {}) {
         sessionId: { type: 'string', description: 'Target session for send/dispose.' },
         cwd: { type: 'string', description: 'Workspace cwd for the new session (start only).' },
         preset: { type: 'string', description: 'Agent preset id for the new session (defaults to config.preset).' },
-        activate: { type: 'boolean', description: 'Run /vibe-trading on after creating the session (default true).' },
+        activate: { type: 'boolean', description: 'Enable Vibe Trading for the new session via the host mode operation (default true).' },
         wait: { type: 'boolean', description: 'Wait for the turn to finish before returning (default true).' },
         timeoutMinutes: { type: 'number', description: 'Idle wait timeout in minutes (default 30).' },
       },
@@ -347,12 +350,8 @@ export function apply(ctx, config = {}) {
 
         let activation = 'skipped'
         if (args.activate !== false) {
-          const controller = new AbortController()
           try {
-            const execution = await ctx.commands.execute(handle.agent, '/vibe-trading on', [], controller.signal)
-            activation = execution
-              ? JSON.stringify(execution.result ?? execution).slice(0, 800)
-              : 'no command execution (unknown or invalid command)'
+            activation = JSON.stringify(await setSessionModeForDriver(handle.agent, true)).slice(0, 800)
           } catch (error) {
             activation = `activation failed: ${error?.message ?? error}`
           }

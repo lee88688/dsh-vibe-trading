@@ -36,8 +36,13 @@ on npm; the source lives in this repository.
   `figures` block into the answer. Identity, evidence, and derived-figure checks run before a numeric
   answer is accepted, and a `turnTail` panel shows what was verified. See
   [docs/number-verification.md](docs/number-verification.md).
-- **Per-session activation.** `/vibe-trading on` only affects the current session. Reloading or
-  upgrading the plugin restores sessions whose logs contain `/vibe-trading on`.
+- **Per-session, with a switch in the model menu.** Click the model name at the bottom-right of the
+  composer (for example `DeepSeek V4.1 Flash group`), then open **Vibe Trading 关闭/开启 ›** below
+  **智能体团队协作** and toggle the Switch in the detail pane. It affects only the current session.
+  The on/off state is one small mode record in the session log, restored across reload, resume and
+  fork (older sessions still restore from their legacy `/vibe-trading on` history). Enabling works
+  at any time; disabling is only allowed before the first turn, after which the menu switch stays
+  on, is disabled, and explains why.
 - **Backtest visualization.** After a backtest turn, a **backtest card** for that turn's run appears
   below the answer (single run: `回测结果 · <run>`; several runs in one turn expand/collapse inside the
   card). The right-Sidebar chart shows candlesticks with buy/sell markers, target/actual weights,
@@ -80,9 +85,12 @@ For a reproducible install, replace `@latest` with the exact version you want (s
 
 ```text
 /vibe-trading init     # create ~/.vibe-trading/dsh/venv and install vibe-trading-ai==0.1.19
-/vibe-trading on       # activate this session (other sessions are unaffected)
 /vibe-trading status
 ```
+
+After initialization, **click the model name at the bottom-right of the composer** (for example
+`DeepSeek V4.1 Flash group`), find **Vibe Trading 关闭/开启 ›** in the model menu, and toggle the
+Switch in the detail pane. The entry sits right below **智能体团队协作**.
 
 `init` takes one to two minutes on a cold cache and is idempotent. It writes installation facts to
 `~/.vibe-trading/dsh/config.json`; profile behavior settings are stored separately in the profile's
@@ -100,21 +108,35 @@ git clone https://github.com/lee88688/dsh-vibe-trading.git
 cd dsh-vibe-trading
 pnpm install        # installs dev dependencies; "prepare" builds dist/
 pnpm hooks:install  # commit-msg hook: conventional commits + release gate
-pnpm verify         # optional: typecheck + build + 440 tests + manifest checks
+pnpm verify         # optional: typecheck + build + 469 tests + manifest checks
 ```
 
 Install the checkout directory with `plugin_manager install_bundle target = "<absolute path>"`, or use
-**Plugins → Add plugin** and pick the directory. Then run `init` / `on` in a new session as above.
+**Plugins → Add plugin** and pick the directory. Then run `init` in a new session and enable it from
+the model menu as above.
 
 ## Commands
 
 | Command | Effect |
 |---|---|
 | `/vibe-trading init [--pinned\|--latest]` | Create/repair the Python venv and install the pinned `vibe-trading-ai` (default `0.1.19`) |
-| `/vibe-trading on` | Start/reuse the worker and activate the current session |
-| `/vibe-trading off` | Remove this session's tools; only valid before its first turn |
 | `/vibe-trading status` | Show environment, worker, gate, and session state |
 | `/vibe-trading config set <key> <value>` | Change profile settings (for example `verification.enabled false`) |
+
+### Where is the enable/disable switch?
+
+1. Click the **model name** at the bottom-right of the composer (for example `DeepSeek V4.1 Flash group`).
+2. In the model menu, click **Vibe Trading 关闭/开启 ›** below Model, Reasoning effort and 智能体团队协作.
+3. Toggle the Switch in the detail pane.
+
+The composer chip, menu row and pane all read the same record. While the request is in flight the
+switch stays disabled and shows a loading indicator; the description notes that the first enable may
+need to start the runtime, and the switch only flips after the host confirms the write.
+
+The `/vibe-trading on` and `/vibe-trading off` commands are **temporarily disabled**: they now point
+to the switch above and do not change the session mode. This prevents easy-to-misread
+“enabled/disabled” command results from lingering in the transcript; legacy command history in old
+sessions is only read for compatibility restore.
 
 Activation registers 6 resident tools (including `report_figures`) and 4 gateway tools
 (`vt_load_tools`, `vt_call`, `vt_list_skills`, `vt_load_skill`). The complete catalog is in
@@ -122,8 +144,10 @@ Activation registers 6 resident tools (including `report_figures`) and 4 gateway
 
 ## Design
 
-- **Activation is a command, not a global mount.** A session gets the worker, tools, and prompt only
-  after `/vibe-trading on`. This keeps unrelated sessions small and makes the tool surface explicit.
+- **A per-session switch, not a global mount.** A session gets the worker, tools, and prompt only
+  after it is enabled from the model menu. The state is a dedicated
+  mode record in the session log (one per change, last one wins) that never enters model context;
+  sessions without one fall back to their legacy `/vibe-trading on|off` history.
 - **The worker is the boundary.** The TypeScript plugin supervises the Python process, maps JSON-RPC
   results to DSH tools, and enforces output rules; the Python worker owns the Vibe-Trading registry.
 - **Numbers come from tools.** Market data, filings, computed figures, and derived metrics must trace
@@ -142,7 +166,7 @@ pnpm verify:all   # + docs/private/tools/pin/surface/worker/grounding
 pnpm verify:ci    # Node-only subset used by the publish workflow; CI runs the same steps separately
 ```
 
-Current baseline: **440/440** Node tests, manifest checks pass, and `check_pin.mjs` reports 0 failures.
+Current baseline: **469/469** Node tests, manifest checks pass, and `check_pin.mjs` reports 0 failures.
 The Python checks need a Python environment with `vibe-trading-ai` installed (`.venv/` from `uv sync`, or
 the installed runtime venv). `check:worker` also needs network access; `check:grounding` and
 `check:surface` run offline. See [docs/development.md](docs/development.md) §2. CI runs the Node checks on
@@ -159,7 +183,7 @@ a `Release-Gate: verified` footer.
 | [AGENTS.md](AGENTS.md) | Cross-session handoff: rules, environment, code map, debugging |
 | [docs/README.md](docs/README.md) | Documentation index and maintenance rules |
 | [docs/architecture.md](docs/architecture.md) | Design facts and component boundaries |
-| [docs/decisions.md](docs/decisions.md) | Recorded design decisions (D1–D35) |
+| [docs/decisions.md](docs/decisions.md) | Recorded design decisions (D1–D41) |
 | [docs/number-verification.md](docs/number-verification.md) | Identity/evidence/figures gate and calculation tools |
 | [docs/data-sources.md](docs/data-sources.md) | Market-data sources, failure modes, user configuration |
 | [docs/backtest-workflow.md](docs/backtest-workflow.md) | Run layout, `config.json` fields, strategy contract, chart data sources |
@@ -172,8 +196,10 @@ a `Release-Gate: verified` footer.
 - **Hot reload interrupts active turns.** Enabling/disabling or upgrading the plugin disposes the
   session's tools; do it between turns. Sessions with an activation intent recover automatically, but
   an in-flight turn may still see `unknown tool`.
-- **`off` is pre-turn only.** After a session's first turn, removing tools would invalidate tool calls
-  already in history and the prompt cache. Create a new session instead.
+- **Turning the menu switch off is pre-turn only.** After a session's first turn, removing
+  tools would invalidate tool calls already in history and the prompt cache. The menu switch stays
+  on and is disabled after the first turn; create a new session instead. Enabling has no such
+  restriction and can be done mid-conversation, taking effect from the next step.
 - **The gate can need 2–4 revisions.** Numeric answers usually converge in a few `report_figures` rounds;
   provenance requires every observed market source and quote currency for each symbol the answer states,
   including sources from cross-checks and probes. Computed results are always `derived` with observed

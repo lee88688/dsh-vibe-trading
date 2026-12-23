@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Vibe Trading",
-    "description": "在 DSH 会话中使用 Vibe-Trading 的金融研究工具与技能（用 /vibe-trading on 激活）。仅用于研究，不执行交易。",
+    "description": "在 DSH 会话中使用 Vibe-Trading 的金融研究工具与技能。开启入口：点击输入框右下角模型名称 → 模型菜单 → Vibe Trading 开关。仅用于研究，不执行交易。",
     "detail": "plugin-page.zh.md"
   }
 }

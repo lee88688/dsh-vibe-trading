@@ -466,7 +466,7 @@ export async function runInstall(options: any = {}) {
 }
 
 /**
- * Quick post-init health check used by `/vibe-trading on`.
+ * Quick post-init health check used by model-menu switch activation.
  *
  * `ok` keeps the old meaning (environment usable). `verified` reports whether
  * the installed release is in the plugin's tested set; an unverified version is

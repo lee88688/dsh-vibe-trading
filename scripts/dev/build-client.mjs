@@ -12,8 +12,9 @@
  *
  * Platform facts this script relies on (DSH 0.2.2-rc.5, @deepseek-ai/dsh-client-modules):
  * - `id` must be the package name (or `<package name>/client`);
- * - only platform seed words may be required without a `dsh.client.inject` edge
- *   (react, react/jsx-runtime, react-dom, react-dom/client are seed words);
+ * - only platform seed words and modules declared in `dsh.client.external` may
+ *   be required at runtime (react, react/jsx-runtime, react-dom and
+ *   react-dom/client are seed words);
  * - HMR polls exactly the file `exports["./client"]` resolves to, so a stable
  *   output path is what makes `--watch` hot-reload a running page;
  * - a `<bundle>.map` next to the bundle is served through the host's combo map route.
@@ -28,12 +29,19 @@ const pkg = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'))
 const watch = process.argv.includes('--watch')
 
 /**
- * Platform seed words this bundle may require at runtime. Keep in sync with the
- * host's static module table: a specifier that is neither a seed word nor a
- * declared `dsh.client` dependency fails at runtime with "missed the module
- * table". The bundle currently uses only React + the automatic JSX runtime.
+ * Platform seed words plus the shared UI primitives module this bundle declares
+ * in `dsh.client.external`. Keep in sync with the host's static module table: a
+ * specifier that is neither a seed word nor a declared `dsh.client` dependency
+ * fails at runtime with "missed the module table". The Switch primitive is the
+ * same shared component the built-in agent-team switch uses.
  */
-const EXTERNALS = ['react', 'react/jsx-runtime', 'react-dom', 'react-dom/client']
+const EXTERNALS = [
+  'react',
+  'react/jsx-runtime',
+  'react-dom',
+  'react-dom/client',
+  '@deepseek-ai/dsh-client-ui-primitives/client',
+]
 
 const banner = `window.__ModuleLoader__.load({
   id: ${JSON.stringify(pkg.name)},
